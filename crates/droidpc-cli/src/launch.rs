@@ -20,8 +20,25 @@ pub fn run() -> ExitCode {
     #[cfg(unix)]
     {
         use std::{os::unix::process::CommandExt, process::Command};
-        let error = Command::new("sudo")
-            .arg("env")
+        let mut command = if env::var("DROIDPC_CGROUP_V2").as_deref() == Ok("1")
+        {
+            let mut command = Command::new("systemd-run");
+            command.args([
+                "--user",
+                "--scope",
+                "--property=Delegate=cpu memory pids",
+                "--",
+                "sudo",
+                "env",
+                "DROIDPC_PROBE_CGROUP_V2=1",
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sudo");
+            command.args(["env"]);
+            command
+        };
+        let error = command
             .args(["DROIDPC_PROBE_HOST_CAPS=1", "DROIDPC_PROBE_WINDOW=1"])
             .arg(format!(
                 "DROIDPC_WINDOW_FPS={}",

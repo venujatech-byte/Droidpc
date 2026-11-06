@@ -15,6 +15,10 @@ case "${DROIDPC_PROBE_WINDOW:-0}" in
     0|1) ;;
     *) echo "DROIDPC_PROBE_WINDOW must be 0 or 1" >&2; exit 1 ;;
 esac
+case "${DROIDPC_PROBE_CGROUP_V2:-0}" in
+    0|1) ;;
+    *) echo "DROIDPC_PROBE_CGROUP_V2 must be 0 or 1" >&2; exit 1 ;;
+esac
 
 window_backend=${DROIDPC_WINDOW_BACKEND:-rust}
 case "$window_backend" in
@@ -171,6 +175,10 @@ else
     data_dir=
 fi
 tmp=$(mktemp -d /tmp/droidpc-init.XXXXXX)
+cgroup_root=
+cgroup_manager=
+cgroup_guest=
+cgroup_active=0
 if [ -z "$data_dir" ]; then
     data_dir=$tmp/data
 fi
@@ -196,6 +204,15 @@ cleanup() {
         wait "$viewer_pid" 2>/dev/null || true
         viewer_pid=
     fi
+    if [ "$cgroup_active" = 1 ]; then
+        printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/init/cgroup.subtree_control" 2>/dev/null || true
+        rmdir "$cgroup_guest/init" 2>/dev/null || true
+        printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/cgroup.subtree_control" 2>/dev/null || true
+        rmdir "$cgroup_guest" 2>/dev/null || true
+        printf '%s\n' '-cpu -memory -pids' > "$cgroup_root/cgroup.subtree_control" 2>/dev/null || true
+        printf '%s\n' "$$" > "$cgroup_root/cgroup.procs" 2>/dev/null || true
+        rmdir "$cgroup_manager" 2>/dev/null || true
+    fi
     umount "$tmp/network.ns" 2>/dev/null || true
     umount "$tmp/vendor" 2>/dev/null || true
     umount "$tmp/system" 2>/dev/null || true
@@ -216,6 +233,50 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
+    membership=$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)
+    case "$membership" in
+        /*) ;;
+        *) echo "No cgroup v2 membership found" >&2; exit 1 ;;
+    esac
+    case "$membership" in
+        *'/../'*|*/..|*'/./'*|*/.|*'//'*)
+            echo "Unsafe cgroup v2 membership: $membership" >&2
+            exit 1
+            ;;
+    esac
+    cgroup_root=/sys/fs/cgroup$membership
+    available=" $(cat "$cgroup_root/cgroup.controllers") "
+    for controller in cpu memory pids; do
+        case "$available" in
+            *" $controller "*) ;;
+            *) echo "Delegated cgroup lacks $controller" >&2; exit 1 ;;
+        esac
+    done
+    current_processes=$(cat "$cgroup_root/cgroup.procs")
+    if [ "$current_processes" != "$$" ]; then
+        echo "Delegated cgroup must contain only this launcher process" >&2
+        exit 1
+    fi
+    cgroup_manager=$cgroup_root/manager
+    cgroup_guest=$cgroup_root/guest
+    mkdir "$cgroup_manager"
+    cgroup_active=1
+    printf '%s\n' "$$" > "$cgroup_manager/cgroup.procs"
+    printf '%s\n' '+cpu +memory +pids' > "$cgroup_root/cgroup.subtree_control"
+    mkdir "$cgroup_guest"
+    printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/cgroup.subtree_control"
+    mkdir "$cgroup_guest/init"
+    printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/init/cgroup.subtree_control"
+    {
+        printf '%s\n' '#!/bin/sh'
+        printf 'printf "%%s\\n" "$$" > "%s/init/cgroup.procs"\n' "$cgroup_guest"
+        printf '%s\n' 'exec "$@"'
+    } > "$tmp/enter-cgroup.sh"
+    chmod 0700 "$tmp/enter-cgroup.sh"
+    echo "HOST_CGROUP_V2_DELEGATED=$membership"
+fi
 
 mkdir -p "$tmp/system" "$tmp/vendor" "$tmp/proc-sys/kernel"
 mkdir -p "$tmp/sys" "$tmp/sys/fs"
@@ -846,6 +907,9 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     echo "Android window active; click to tap, drag to swipe, use keyboard navigation."
     echo "Guest data is stored at $data_dir."
     echo "Press Ctrl-C here to stop the guest."
+    if [ -n "$cgroup_manager" ]; then
+        set -- /bin/sh "$tmp/enter-cgroup.sh" "$@"
+    fi
     "$@" 3>"$tmp/guest-info.json" &
     guest_pid=$!
     if [ "$network_enabled" = 1 ]; then
@@ -927,6 +991,9 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     wait "$monitor_pid" 2>/dev/null || true
     monitor_pid=
 else
+    if [ -n "$cgroup_manager" ]; then
+        set -- /bin/sh "$tmp/enter-cgroup.sh" "$@"
+    fi
     timeout --signal=TERM --kill-after=2s 180s "$@" 3>"$tmp/guest-info.json" || status=$?
 fi
 

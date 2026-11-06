@@ -61,14 +61,14 @@ per-process and per-thread scheduling requirements.
 This follows the [systemd delegation contract][delegation] and the kernel's
 [cgroup v2 rules][cgroups]. The probe uses its own host setup.
 
-The next runtime probe should start in its own delegated systemd unit. Move
-the host supervisor into a `manager` leaf, then enable `cpu`, `memory` and
-`pids` on the empty delegated parent. Create a separate empty `guest`
-branch. Before starting Android, verify that the guest's cgroup namespace
-is rooted at that branch and that Android init lives in a child leaf.
-This placement is needed before the guest can enable domain controllers
-for its own child groups. A writable cgroup v2 mount alone is insufficient.
-Do not write to the current terminal scope or enable controllers there.
+The opt-in runtime path (`DROIDPC_CGROUP_V2=1`) starts in a delegated user
+systemd scope, moves the host supervisor into a `manager` leaf, and creates a
+separate `guest/init` hierarchy with `cpu`, `memory` and `pids` enabled at
+each parent. Bubblewrap starts Android in a cgroup namespace rooted at `init`.
+The default launch does not change. The runtime still needs verification on a
+full Android boot, including that Android init can create and populate its
+per-service cgroups. Do not write to the current terminal scope or enable
+controllers there.
 
 The placement check is in `scripts/probe-cgroup-placement.py`. Run it from
 the repository root without sudo:

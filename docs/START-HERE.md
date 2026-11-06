@@ -195,6 +195,17 @@ frame:
 DROIDPC_CAPTURE_SOURCE=display ./target/release/droidpc-cli launch
 ```
 
+On a systemd user session with delegated `cpu`, `memory` and `pids` controllers,
+the experimental cgroup-v2 launch path can be selected with:
+
+```sh
+DROIDPC_CGROUP_V2=1 ./target/release/droidpc-cli launch
+```
+
+It creates an isolated guest cgroup subtree for Android. Android's image still
+contains legacy cgroup-v1 task profiles, so this does not yet guarantee working
+per-service resource profiles.
+
 This uses an uncompressed virtual-display stream over a private FIFO, without
 PNG encoding, image files, or video codecs. RGB pixels stay packed during host
 upload. Only one pending frame is retained; old frames
