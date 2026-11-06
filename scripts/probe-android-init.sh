@@ -205,14 +205,19 @@ cleanup() {
         viewer_pid=
     fi
     if [ "$cgroup_active" = 1 ]; then
-        printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/init/cgroup.subtree_control" 2>/dev/null || true
-        rmdir "$cgroup_guest/init" 2>/dev/null || true
-        printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/cgroup.subtree_control" 2>/dev/null || true
-        rmdir "$cgroup_guest" 2>/dev/null || true
+        if [ -d "$cgroup_guest/init" ]; then
+            printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/init/cgroup.subtree_control" 2>/dev/null || true
+            rmdir "$cgroup_guest/init" 2>/dev/null || true
+        fi
+        if [ -d "$cgroup_guest" ]; then
+            printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/cgroup.subtree_control" 2>/dev/null || true
+            rmdir "$cgroup_guest" 2>/dev/null || true
+        fi
         printf '%s\n' '-cpu -memory -pids' > "$cgroup_root/cgroup.subtree_control" 2>/dev/null || true
-        for cgroup_pid in $(cat "$cgroup_manager/cgroup.procs" 2>/dev/null || true); do
+        while IFS= read -r cgroup_pid; do
+            [ -d "/proc/$cgroup_pid" ] || continue
             printf '%s\n' "$cgroup_pid" > "$cgroup_root/cgroup.procs" 2>/dev/null || true
-        done
+        done < "$cgroup_manager/cgroup.procs"
         rmdir "$cgroup_manager" 2>/dev/null || true
     fi
     umount "$tmp/network.ns" 2>/dev/null || true
@@ -284,13 +289,13 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     cgroup_guest=$cgroup_root/guest
     mkdir "$cgroup_manager"
     cgroup_active=1
-    for cgroup_pid in $(cat "$cgroup_root/cgroup.procs"); do
+    while IFS= read -r cgroup_pid; do
         case "$cgroup_pid" in
             ''|*[!0-9]*) echo "Invalid delegated process ID" >&2; exit 1 ;;
         esac
+        [ -d "/proc/$cgroup_pid" ] || continue
         printf '%s\n' "$cgroup_pid" > "$cgroup_manager/cgroup.procs"
-    done
-    printf '%s\n' "$$" > "$cgroup_manager/cgroup.procs"
+    done < "$cgroup_root/cgroup.procs"
     if [ -n "$(cat "$cgroup_root/cgroup.procs")" ]; then
         echo "Could not empty the delegated cgroup" >&2
         exit 1
