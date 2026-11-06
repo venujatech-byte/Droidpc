@@ -22,6 +22,10 @@ def membership():
 def child(init):
     if membership() != Path('/'):
         raise RuntimeError('Guest cgroup namespace root is not /')
+    bootstrap = init / 'droidpc-init'
+    bootstrap.mkdir()
+    (bootstrap / 'cgroup.procs').write_text(str(os.getpid()))
+    (init / 'cgroup.subtree_control').write_text('+cpu +memory +pids')
     enabled = set(
         (init / 'cgroup.subtree_control').read_text().split()
     )
@@ -74,9 +78,6 @@ def parent():
         '+cpu +memory +pids'
     )
     init.mkdir()
-    (init / 'cgroup.subtree_control').write_text(
-        '+cpu +memory +pids'
-    )
     try:
         pid = os.fork()
         if pid == 0:
@@ -94,6 +95,9 @@ def parent():
         if service.exists():
             service.rmdir()
         if init.exists():
+            bootstrap = init / 'droidpc-init'
+            if bootstrap.exists():
+                bootstrap.rmdir()
             (init / 'cgroup.subtree_control').write_text(
                 '-cpu -memory -pids'
             )
