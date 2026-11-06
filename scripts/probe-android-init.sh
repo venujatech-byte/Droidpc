@@ -255,7 +255,24 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
             exit 1
             ;;
     esac
-    cgroup_root=/sys/fs/cgroup$membership
+    cgroup_root=$(awk -v membership="$membership" '
+        / - cgroup2 / {
+            split($0, sections, " - ")
+            split(sections[1], fields, " ")
+            root = fields[4]
+            if (root == "/") suffix = membership
+            else if (membership == root) suffix = ""
+            else if (index(membership, root "/") == 1) suffix = substr(membership, length(root) + 1)
+            else next
+            print fields[5] suffix
+            exit
+        }
+    ' /proc/self/mountinfo)
+    if [ -z "$cgroup_root" ] || [ ! -f "$cgroup_root/cgroup.controllers" ]; then
+        echo "Could not resolve delegated cgroup $membership through the mounted cgroup2 hierarchy" >&2
+        grep ' - cgroup2 ' /proc/self/mountinfo >&2 || true
+        exit 1
+    fi
     available=" $(cat "$cgroup_root/cgroup.controllers") "
     for controller in cpu memory pids; do
         case "$available" in
