@@ -237,7 +237,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
-    membership=${DROIDPC_DELEGATED_CGROUP:-}
+    membership=${DROIDPC_DELEGATED_CGROUP:-$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)}
     case "$membership" in
         /*) ;;
         *) echo "No cgroup v2 membership found" >&2; exit 1 ;;

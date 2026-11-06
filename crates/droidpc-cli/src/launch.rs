@@ -20,27 +20,14 @@ pub fn run() -> ExitCode {
     #[cfg(unix)]
     {
         use std::{os::unix::process::CommandExt, process::Command};
-        let mut command = if env::var("DROIDPC_CGROUP_V2").as_deref() == Ok("1")
-        {
-            let mut command = Command::new("systemd-run");
-            command.args([
-                "--user",
-                "--scope",
-                "--property=Delegate=cpu memory pids",
-                "--",
-                "/bin/sh",
-                "-c",
-                "membership=$(awk -F: '$1 == \"0\" { print $3; exit }' /proc/self/cgroup); case \"$membership\" in */run-*.scope) ;; *) echo \"Expected a private transient systemd scope; found: $membership\" >&2; exit 1 ;; esac; exec sudo env DROIDPC_PROBE_CGROUP_V2=1 DROIDPC_DELEGATED_CGROUP=\"$membership\" \"$@\"",
-                "droidpc-cgroup-launch",
-            ]);
-            command
-        } else {
-            let mut command = Command::new("sudo");
-            command.args(["env"]);
-            command
-        };
-        let error = command
-            .args(["DROIDPC_PROBE_HOST_CAPS=1", "DROIDPC_PROBE_WINDOW=1"])
+        let cgroup_v2 = env::var("DROIDPC_CGROUP_V2").as_deref() == Ok("1");
+        let mut command = Command::new("sudo");
+        command.args([
+            "env",
+            "DROIDPC_PROBE_HOST_CAPS=1",
+            "DROIDPC_PROBE_WINDOW=1",
+        ]);
+        command
             .arg(format!(
                 "DROIDPC_WINDOW_FPS={}",
                 env::var("DROIDPC_WINDOW_FPS").unwrap_or_else(|_| "60".into())
@@ -58,9 +45,37 @@ pub fn run() -> ExitCode {
             .arg(format!(
                 "DROIDPC_GRALLOC={}",
                 env::var("DROIDPC_GRALLOC").unwrap_or_else(|_| "gbm".into())
-            ))
-            .arg(script)
-            .exec();
+            ));
+        if cgroup_v2 {
+            command.args([
+                "DROIDPC_PROBE_CGROUP_V2=1",
+                "systemd-run",
+                "--scope",
+                "--wait",
+                "--collect",
+                "--property=Delegate=cpu memory pids",
+                "--setenv=SUDO_USER",
+                "--setenv=PATH",
+                "--setenv=DROIDPC_PROBE_CGROUP_V2",
+                "--setenv=DROIDPC_PROBE_HOST_CAPS",
+                "--setenv=DROIDPC_PROBE_WINDOW",
+                "--setenv=DROIDPC_WINDOW_FPS",
+                "--setenv=DROIDPC_CAPTURE_SOURCE",
+                "--setenv=DROIDPC_PROBE_NETWORK",
+                "--setenv=DROIDPC_GRALLOC",
+            ]);
+            command
+                .arg(format!(
+                    "--setenv=WAYLAND_DISPLAY={}",
+                    env::var("WAYLAND_DISPLAY")
+                        .unwrap_or_else(|_| "wayland-0".into())
+                ))
+                .arg("--")
+                .arg(&script);
+        } else {
+            command.arg(script);
+        }
+        let error = command.exec();
         eprintln!("Could not launch Android: {error}");
     }
     #[cfg(not(unix))]
