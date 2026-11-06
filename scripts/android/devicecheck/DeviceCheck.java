@@ -7,6 +7,9 @@ import android.os.HandlerThread;
 import android.hardware.camera2.*;
 import android.graphics.ImageFormat;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
+import android.media.MediaExtractor;
+import java.io.File;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.util.Log;
@@ -33,6 +36,9 @@ public final class DeviceCheck extends Activity {
     private TextView status;
     private String runId;
     private boolean preview;
+    private boolean video;
+    private MediaRecorder recorder;
+    private File recording;
     private TextureView texture;
     private Surface previewSurface;
     private int previewFrames;
@@ -47,6 +53,7 @@ public final class DeviceCheck extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         runId = getIntent().getStringExtra("run");
+        video = getIntent().getBooleanExtra("video", false);
         preview = getIntent().getBooleanExtra("preview", false);
         status = new TextView(this);
         status.setPadding(24, 24, 24, 24);
@@ -101,7 +108,32 @@ public final class DeviceCheck extends Activity {
         if (camera != null) camera.close();
         if (reader != null) reader.close();
         if (previewSurface != null) previewSurface.release();
+        releaseRecording();
         done();
+    }
+    private void releaseRecording() {
+        if (recorder != null) { recorder.release(); recorder = null; }
+        if (recording != null) { recording.delete(); recording = null; }
+    }
+    private void finishVideo() {
+        if (cameraDone.get()) return;
+        try {
+            session.stopRepeating();
+            recorder.stop();
+            MediaExtractor extractor = new MediaExtractor();
+            boolean valid = false;
+            try {
+                extractor.setDataSource(recording.getPath());
+                for (int i = 0; i < extractor.getTrackCount(); i++) {
+                    if (extractor.getTrackFormat(i).getString("mime").startsWith("video/")) {
+                        extractor.selectTrack(i);
+                        valid = extractor.readSampleData(java.nio.ByteBuffer.allocate(2 * 1024 * 1024), 0) > 0;
+                        break;
+                    }
+                }
+            } finally { extractor.release(); }
+            cameraResult(valid ? "CAMERA_VIDEO_OK encoded MP4" : "CAMERA_FAIL empty video");
+        } catch (Exception error) { cameraResult("CAMERA_FAIL video " + error); }
     }
     private void checkCamera() {
         try {
@@ -113,12 +145,24 @@ public final class DeviceCheck extends Activity {
             report("CAMERA_FACING=" + characteristics.get(CameraCharacteristics.LENS_FACING));
             report("CAMERA_HARDWARE_LEVEL=" + characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL));
             android.hardware.camera2.params.StreamConfigurationMap streams = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            Size[] sizes = preview ? streams.getOutputSizes(SurfaceTexture.class) : streams.getOutputSizes(ImageFormat.JPEG);
+            Size[] sizes = video ? streams.getOutputSizes(MediaRecorder.class) : preview ? streams.getOutputSizes(SurfaceTexture.class) : streams.getOutputSizes(ImageFormat.JPEG);
             if (sizes == null || sizes.length == 0) throw new IllegalStateException("No supported output sizes");
             Size size = Collections.min(Arrays.asList(sizes), (a, b) -> Long.compare((long)a.getWidth()*a.getHeight(), (long)b.getWidth()*b.getHeight()));
             Handler handler = new Handler(worker.getLooper());
             final Surface output;
-            if (preview) {
+            if (video) {
+                recording = File.createTempFile("camera-check-", ".mp4", getCacheDir());
+                recorder = new MediaRecorder(this);
+                recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+                recorder.setVideoSize(size.getWidth(), size.getHeight());
+                recorder.setVideoFrameRate(30);
+                recorder.setVideoEncodingBitRate(2000000);
+                recorder.setOutputFile(recording.getPath());
+                recorder.prepare();
+                output = recorder.getSurface();
+            } else if (preview) {
                 texture.getSurfaceTexture().setDefaultBufferSize(size.getWidth(), size.getHeight());
                 previewSurface = new Surface(texture.getSurfaceTexture());
                 output = previewSurface;
@@ -145,9 +189,13 @@ public final class DeviceCheck extends Activity {
                                 if (cameraDone.get()) { configured.close(); return; }
                                 session = configured;
                                 try {
-                                    CaptureRequest.Builder request = device.createCaptureRequest(preview ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_STILL_CAPTURE);
+                                    CaptureRequest.Builder request = device.createCaptureRequest(video ? CameraDevice.TEMPLATE_RECORD : preview ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_STILL_CAPTURE);
                                     request.addTarget(output);
-                                    if (preview) configured.setRepeatingRequest(request.build(), null, handler);
+                                    if (video) {
+                                        configured.setRepeatingRequest(request.build(), null, handler);
+                                        recorder.start();
+                                        handler.postDelayed(DeviceCheck.this::finishVideo, 3000);
+                                    } else if (preview) configured.setRepeatingRequest(request.build(), null, handler);
                                     else configured.capture(request.build(), null, handler);
                                 } catch (Exception error) { cameraResult("CAMERA_FAIL " + error); }
                             }
@@ -165,6 +213,7 @@ public final class DeviceCheck extends Activity {
         if (camera != null) camera.close();
         if (reader != null) reader.close();
         if (previewSurface != null) previewSurface.release();
+        releaseRecording();
         if (worker != null) worker.quitSafely();
         super.onDestroy();
     }

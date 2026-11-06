@@ -13,4 +13,9 @@ for abi in lib lib64; do
         -Wl,-soname,libdroidpc_gbm_wrapper.so -Wl,-z,defs \
         "$root/scripts/native/gbm_compat.c" -ldl -o "$output.tmp"
     mv "$output.tmp" "$output"
+    output=$root/target/gbm-compat/$abi/libdroidpc_legacy_gralloc.so
+    "$compiler/$target-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared \
+        -Wl,-soname,libdroidpc_legacy_gralloc.so -Wl,-z,defs \
+        "$root/scripts/native/legacy_gralloc.c" -ldl -o "$output.tmp"
+    mv "$output.tmp" "$output"
 done

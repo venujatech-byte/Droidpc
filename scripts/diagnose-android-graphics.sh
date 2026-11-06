@@ -8,7 +8,7 @@ fi
 
 mode=${1:-graphics}
 case "$mode" in
-    graphics|--devices|--verify|--verify-preview|--camera-access|--camera-errors|--camera-crash|--graphics-config) ;;
+    graphics|--devices|--storage|--verify|--verify-preview|--verify-video|--camera-access|--camera-errors|--camera-crash|--graphics-config) ;;
     *) echo "Unknown diagnostic mode: $mode" >&2; exit 2 ;;
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -78,7 +78,7 @@ if [ "$mode" = --camera-errors ]; then
         done
         echo "--- Latest app responsiveness failure ---"
         logcat -d -b events -v threadtime -s am_anr:I "*:S" | tail -8
-        logcat -d -b all -v threadtime | grep -Ei "minigbm|Failed to lock|ExtCam|CamPrvdr|HandleImporter|[Mm]apper|[Gg]ralloc|Camera3-|CameraService|CameraProviderManager|v4l2|ashmem|FMQ|mmap|dma.?buf" | tail -120
+        logcat -d -b all -v threadtime | grep -Ei "minigbm|Failed to lock|ExtCam|CamPrvdr|HandleImporter|[Mm]apper|[Gg]ralloc|Camera3-|CameraService|CameraProviderManager|v4l2|ashmem|FMQ|mmap|dma.?buf|dma.?heap|CCodec|Codec2|MediaRecorder|ACodec|OMX" | tail -120
     '
     exit 0
 fi
@@ -101,9 +101,11 @@ if [ "$mode" = --camera-access ]; then
     exit 0
 fi
 
-if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ]; then
+if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ] || [ "$mode" = --verify-video ]; then
+    video=false
     preview=false
     marker=CAMERA_FRAME_OK
+    if [ "$mode" = --verify-video ]; then video=true; marker=CAMERA_VIDEO_OK; fi
     if [ "$mode" = --verify-preview ]; then preview=true; marker=CAMERA_PREVIEW_OK; fi
     if [ ! -f "$root/target/droidpc-device-check.apk" ] || [ "$root/scripts/android/devicecheck/DeviceCheck.java" -nt "$root/target/droidpc-device-check.apk" ] || [ "$root/scripts/android/devicecheck/AndroidManifest.xml" -nt "$root/target/droidpc-device-check.apk" ]; then
         if [ -z "${SUDO_USER:-}" ]; then
@@ -123,8 +125,8 @@ if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ]; then
         pm install -r -g /data/local/tmp/droidpc-device-check.apk || exit 1
         rm -f /data/local/tmp/droidpc-device-check.apk
         am force-stop com.droidpc.devicecheck
-        if [ "$2" = true ]; then am force-stop org.lineageos.aperture; fi
-        am start -W -n com.droidpc.devicecheck/.DeviceCheck --es run "$1" --ez preview "$2" || exit 1
+        am force-stop org.lineageos.aperture
+        am start -W -n com.droidpc.devicecheck/.DeviceCheck --es run "$1" --ez preview "$2" --ez video "$4" || exit 1
         count=0
         while [ "$count" -lt 28 ]; do
             logcat -d -v brief -s DroidpcDeviceCheck:I "*:S" | grep -F "$1" > /data/droidpc-device-check.log
@@ -135,7 +137,7 @@ if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ]; then
         cat /data/droidpc-device-check.log
         am force-stop com.droidpc.devicecheck
         grep -q CHECK_COMPLETE /data/droidpc-device-check.log && grep -q HTTPS_OK /data/droidpc-device-check.log && grep -q "$3" /data/droidpc-device-check.log
-    ' sh "$token" "$preview" "$marker" < "$root/target/droidpc-device-check.apk" > "$report" 2>&1 && result=0 || result=$?
+    ' sh "$token" "$preview" "$marker" "$video" < "$root/target/droidpc-device-check.apk" > "$report" 2>&1 && result=0 || result=$?
     cat "$report"
     if [ "$result" -ne 0 ]; then
         echo 'Device verification failed; collecting camera initialization errors.'
@@ -149,6 +151,27 @@ if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ]; then
         ' || true
     fi
     exit "$result"
+fi
+
+if [ "$mode" = --storage ]; then
+    timeout --kill-after=2s 15s "$@" /system/bin/sh -c '
+        echo "--- Storage properties ---"
+        getprop | grep -Ei "vold|storage|fuse|media"
+        echo "--- Storage services ---"
+        for service in vold media_provider media.extractor; do echo "$service=$(getprop init.svc.$service)"; done
+        echo "--- FUSE device ---"
+        ls -lnZ /dev/fuse 2>&1
+        grep " /dev/fuse " /proc/self/mountinfo || true
+        echo "--- Storage mounts ---"
+        grep -E "(/data |/storage|/mnt/user|/mnt/runtime|/mnt/pass_through|fuse)" /proc/1/mountinfo
+        echo "--- Directories ---"
+        ls -ldn /data /data/media /data/media/0 /storage /storage/emulated /storage/emulated/0 /mnt/user /mnt/runtime
+        echo "--- Volume service ---"
+        dumpsys mount
+        echo "--- Storage errors ---"
+        logcat -d -b all -v threadtime | grep -Ei "vold|FUSE|FuseDaemon|ExternalStorage|StorageManager|MediaProvider|permission denied|failed to mount|mount.*failed|fuse.*(error|fail)|emulated.*(error|fail)|prepare.*emulated|create.*fuse" | tail -100
+    ' 2>&1 || true
+    exit 0
 fi
 
 if [ "$devices" = 1 ]; then

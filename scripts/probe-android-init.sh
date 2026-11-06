@@ -123,7 +123,13 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         echo "Window mode requires host caps, DRM and a Wayland socket" >&2
         exit 1
     fi
-    if [ -n "$render_node" ] && [ "$gralloc_backend" = minigbm_gbm_mesa ] && { [ ! -f "$root/target/gbm-compat/lib/libdroidpc_gbm_wrapper.so" ] || [ ! -f "$root/target/gbm-compat/lib64/libdroidpc_gbm_wrapper.so" ] || [ "$root/scripts/native/gbm_compat.c" -nt "$root/target/gbm-compat/lib/libdroidpc_gbm_wrapper.so" ] || [ "$root/scripts/native/gbm_compat.h" -nt "$root/target/gbm-compat/lib/libdroidpc_gbm_wrapper.so" ]; }; then
+    case "$gralloc_backend" in
+        gbm) compat_library=libdroidpc_legacy_gralloc.so; compat_source=legacy_gralloc ;;
+        *) compat_library=libdroidpc_gbm_wrapper.so; compat_source=gbm_compat ;;
+    esac
+    if [ ! -f "$root/target/gbm-compat/lib/$compat_library" ] || [ ! -f "$root/target/gbm-compat/lib64/$compat_library" ] \
+        || [ "$root/scripts/native/$compat_source.c" -nt "$root/target/gbm-compat/lib/$compat_library" ] \
+        || [ "$root/scripts/native/$compat_source.h" -nt "$root/target/gbm-compat/lib/$compat_library" ]; then
         runuser -u "$SUDO_USER" -- "$root/scripts/build-gbm-compat.sh"
     fi
     if [ "$window_backend" = rust ]; then
@@ -311,6 +317,11 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         chmod 0660 "$tmp/camera/$camera_name"
         camera_nodes="$camera_nodes $camera_name"
     done
+    # FUSE is a kernel interface; the guest needs the device node, not a host mount.
+    mknod "$tmp/camera/fuse" c 10 229
+    chown 0:0 "$tmp/camera/fuse"
+    chmod 0666 "$tmp/camera/fuse"
+    camera_nodes="$camera_nodes fuse"
 fi
 touch "$tmp/kmsg"
 debugfs -R 'cat /system/etc/ueventd.rc' "$system" 2>/dev/null \
@@ -341,7 +352,7 @@ cat > "$tmp/capture-devices.sh" <<'SH'
 exec /system/bin/logcat -b all -v threadtime -r 256 -n 1 -f /data/droidpc-devices.log \
     'CamPrvdr@2.4-external:V' 'CamPrvdr@2.7-external:V' 'ExtCamDev@3.4:V' \
     'ExtCamDev@3.5:V' 'ExtCamDevSsn@3.4:V' 'ExtCamDevSsn@3.5:V' \
-    'HandleImporter:V' 'Gralloc4:V' 'cros_gralloc:V' 'minigbm:V' \
+    'HandleImporter:V' 'GRALLOC-GBM:V' 'Gralloc4:V' 'cros_gralloc:V' 'minigbm:V' \
     'Camera3-Device:V' 'CameraService:V' 'CameraProviderManager:V' 'EthernetTracker:V' \
     'EthernetNetworkFactory:V' 'IpClient:V' 'DhcpClient:V' 'Netd:E' 'BpfHandler:E' '*:S'
 SH
@@ -739,6 +750,28 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ -n "$render_node" ] && [ "$gralloc_
         cp "$root/target/gbm-compat/$abi/libdroidpc_gbm_wrapper.so" "$tmp/gbm-$abi/libgbm_mesa_wrapper.so"
         set -- "$@" --overlay-src "$tmp/vendor/$abi" --overlay-src "$tmp/gbm-$abi" --ro-overlay "/vendor/$abi"
     done
+fi
+if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ "$gralloc_backend" = gbm ]; then
+    for abi in lib lib64; do
+        original=$tmp/vendor/$abi/hw/gralloc.gbm.so
+        case "$abi" in lib) expected_size=184 ;; lib64) expected_size=392 ;; esac
+        size=$(readelf --wide --symbols "$original" | awk '$4 == "OBJECT" && $8 == "HMI" {print $3; exit}')
+        if [ "$size" != "$expected_size" ]; then
+            echo "Unsupported $abi legacy gralloc module ABI" >&2
+            exit 1
+        fi
+        mkdir -p "$tmp/gbm-$abi/hw"
+        cp "$original" "$tmp/gbm-$abi/libdroidpc_gralloc_original.so"
+        cp "$root/target/gbm-compat/$abi/libdroidpc_legacy_gralloc.so" "$tmp/gbm-$abi/hw/gralloc.gbm.so"
+        set -- "$@" --overlay-src "$tmp/vendor/$abi" --overlay-src "$tmp/gbm-$abi" --ro-overlay "/vendor/$abi"
+    done
+fi
+# Only the shared system heap is needed by codecs; keep other host heaps private.
+if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ -c /dev/dma_heap/system ]; then
+    numbers=$(stat -c '%t:%T' /dev/dma_heap/system)
+    mknod "$tmp/camera/dma-system" c "$((0x${numbers%:*}))" "$((0x${numbers#*:}))"
+    chmod 0444 "$tmp/camera/dma-system"
+    set -- "$@" --dev-bind "$tmp/camera/dma-system" /dev/dma_heap/system
 fi
 if [ "$network_enabled" = 1 ]; then
     set -- "$@" --ro-bind "$root/scripts/android-network-setup.sh" /tmp/droidpc-network-setup.sh

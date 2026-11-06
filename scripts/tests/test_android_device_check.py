@@ -24,6 +24,8 @@ class DeviceCheckTests(unittest.TestCase):
             fixture = root / 'log'
             for lines, marker, expected in [
                 ('run-1 HTTPS_OK 204\nrun-1 CAMERA_FRAME_OK 640x480 bytes=100\nrun-1 CHECK_COMPLETE\n', 'CAMERA_FRAME_OK', 0),
+                ('run-1 HTTPS_OK 204\nrun-1 CAMERA_VIDEO_OK encoded MP4\nrun-1 CHECK_COMPLETE\n', 'CAMERA_VIDEO_OK', 0),
+                ('run-1 HTTPS_OK 204\nrun-1 CAMERA_PREVIEW_OK frames=10\nrun-1 CHECK_COMPLETE\n', 'CAMERA_VIDEO_OK', 1),
                 ('run-1 HTTPS_OK 204\nrun-1 CAMERA_FAIL no devices\nrun-1 CHECK_COMPLETE\n', 'CAMERA_FRAME_OK', 1),
                 ('old-run HTTPS_OK 204\nold-run CAMERA_FRAME_OK 640x480\nold-run CHECK_COMPLETE\n', 'CAMERA_FRAME_OK', 1),
                 ('run-1 HTTPS_OK 204\nrun-1 CAMERA_PREVIEW_OK frames=10\nrun-1 CHECK_COMPLETE\n', 'CAMERA_PREVIEW_OK', 0),
@@ -32,7 +34,7 @@ class DeviceCheckTests(unittest.TestCase):
             ]:
                 with self.subTest(log=lines):
                     fixture.write_text(lines)
-                    result = subprocess.run(['sh', '-c', helper, 'check', 'run-1', 'false', marker], input=b'test apk',
+                    result = subprocess.run(['sh', '-c', helper, 'check', 'run-1', 'false', marker, 'false'], input=b'test apk',
                                             env=os.environ | {'PATH': str(commands) + os.pathsep + os.environ['PATH'], 'CHECK_LOG': str(fixture)}, capture_output=True, timeout=5)
                     self.assertEqual(result.returncode, expected, result.stderr)
                     self.assertFalse((root / 'apk/droidpc-device-check.apk').exists())

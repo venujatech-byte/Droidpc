@@ -495,3 +495,17 @@ preview works, together with internet access. The separate JPEG check timed out
 with legacy GBM, so photo capture is still unresolved for that backend. The
 minigbm alternative passed JPEG capture but crashed GPU preview on this host;
 it remains an explicit diagnostic option rather than the normal desktop default.
+
+The legacy capture adapter now supplies sealed, shared CPU byte buffers for JPEG
+output and maps flexible YUV allocations to the allocator's supported planar
+YUV layout. Other allocations and GPU preview still use the image's allocator.
+Both Android ABIs use a read-only vendor overlay; the image files are unchanged.
+If available, only `/dev/dma_heap/system` is passed through for codec allocation.
+Local checks cover shared buffer import, bounds, seals, balanced locks and format
+delegation. Hardware photo and video results for this adapter are pending.
+
+Run `sudo ./scripts/diagnose-android-graphics.sh --verify-video` to record three
+seconds of silent H.264 into a temporary private MP4, check an encoded video
+sample, then delete the clip. Success requires `CAMERA_VIDEO_OK`, `HTTPS_OK`, and
+`CHECK_COMPLETE`. Recheck `--verify` and `--verify-preview` in the same session;
+one passing camera mode does not establish the other modes work.
