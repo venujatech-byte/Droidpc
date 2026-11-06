@@ -296,8 +296,13 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
         [ -d "/proc/$cgroup_pid" ] || continue
         printf '%s\n' "$cgroup_pid" > "$cgroup_manager/cgroup.procs"
     done < "$cgroup_root/cgroup.procs"
-    if [ -n "$(cat "$cgroup_root/cgroup.procs")" ]; then
+    if IFS= read -r remaining_pid < "$cgroup_root/cgroup.procs"; then
         echo "Could not empty the delegated cgroup" >&2
+        while IFS= read -r cgroup_pid; do
+            [ -d "/proc/$cgroup_pid" ] || continue
+            IFS= read -r cgroup_command < "/proc/$cgroup_pid/comm" || cgroup_command=unknown
+            echo "Delegated cgroup still contains PID $cgroup_pid ($cgroup_command)" >&2
+        done < "$cgroup_root/cgroup.procs"
         exit 1
     fi
     if ! grep -qx "$$" "$cgroup_manager/cgroup.procs"; then
