@@ -51,7 +51,6 @@ pub fn run() -> ExitCode {
                 "DROIDPC_PROBE_CGROUP_V2=1",
                 "systemd-run",
                 "--scope",
-                "--wait",
                 "--collect",
                 "--property=Delegate=cpu memory pids",
                 "--setenv=SUDO_USER",
