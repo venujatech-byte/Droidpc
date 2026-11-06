@@ -2,6 +2,16 @@
 
 ## Current state
 
+- User-reported current desktop session: Android launches with the legacy GBM
+  backend; visible camera preview, internet access, shared storage and browser
+  downloads work. Photo capture still fails and video is unsupported. The
+  device-check evidence reports `lock buffer failed for format 0x21` for the
+  still path and `stop failed` for video. These are known camera limitations,
+  not evidence that shared storage caused the camera failure.
+- The opt-in `DROIDPC_CGROUP_V2=1` launch path was added in `d07e3d7`, but it
+  has not been exercised in the user's Android session. The agent sandbox
+  cannot connect to the user's systemd user bus, so host delegation and guest
+  task-profile behavior remain unverified here.
 - Latest host-capability probe reached `sys.boot_completed=1` before the
   outer 180-second timeout. SurfaceFlinger, zygote, the graphics allocator and
   HWC were running; ActivityManager and PackageManager checks succeeded. The
@@ -140,11 +150,13 @@ the user's host terminal. Privileged staging and Android boot remain
 unverified.
 
 The current workspace was rechecked with `cargo test --workspace --all-targets`
-(16 tests), `cargo clippy --workspace --all-targets -- -D warnings`, and
-`python3 -m unittest discover -s scripts/tests` (6 tests); all passed. The
-`stage` and `binder` examples were rebuilt after their source files, and the
-rebuilt `verify` example checked both selected image hashes successfully.
-These checks do not validate privileged mounts or Android runtime behavior.
+(26 Rust tests) and `python3 -m unittest discover -s scripts/tests` (35 tests);
+both passed. `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo fmt --all -- --check` and the selected image verifier also passed; the
+verifier printed `Verified system and vendor; no mounts created`. These checks
+do not validate privileged mounts or live Android behavior. The user-systemd
+cgroup probe could not connect to the bus from this agent sandbox (`Operation
+not permitted`); run it in the normal host session to verify delegation.
 
 The GPU snapshot helper was run directly against host sysfs without root:
 `renderD128` reported `226:128`, its matching `card1` reported `226:1`, and
