@@ -8,7 +8,7 @@ fi
 
 mode=${1:-graphics}
 case "$mode" in
-    graphics|--devices|--storage|--verify|--verify-preview|--verify-video|--camera-access|--camera-errors|--camera-crash|--graphics-config) ;;
+    graphics|--devices|--storage|--verify|--verify-preview|--verify-video|--camera-access|--camera-errors|--camera-crash|--graphics-config|--cgroup) ;;
     *) echo "Unknown diagnostic mode: $mode" >&2; exit 2 ;;
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -41,6 +41,32 @@ guest=/proc/$found/root
 set -- nsenter --target "$found" --mount --pid --net --root --wdns=/ --
 if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     set -- runcon -t droidpc_probe_t -- "$@"
+fi
+
+if [ "$mode" = --cgroup ]; then
+    echo '--- Host init cgroup ---'
+    cat "/proc/$found/cgroup"
+    host_cgroup=$(awk -F: '$1 == "0" { print $3; exit }' "/proc/$found/cgroup")
+    if [ -n "$host_cgroup" ] && [ -d "/sys/fs/cgroup$host_cgroup" ]; then
+        for file in cgroup.controllers cgroup.subtree_control cgroup.procs; do
+            printf '%s=' "$file"
+            cat "/sys/fs/cgroup$host_cgroup/$file" 2>/dev/null || true
+        done
+    fi
+    echo '--- Guest cgroup view ---'
+    timeout --kill-after=2s 10s "$@" /system/bin/sh -c '
+        echo "init=$(cat /proc/1/cgroup)"
+        echo "mount=$(grep /sys/fs/cgroup /proc/1/mountinfo)"
+        for group in /sys/fs/cgroup /sys/fs/cgroup/droidpc-init; do
+            [ -d "$group" ] || continue
+            echo "GROUP=$group"
+            for file in cgroup.controllers cgroup.subtree_control cgroup.procs; do
+                printf "%s=" "$file"
+                cat "$group/$file" 2>/dev/null || true
+            done
+        done
+    '
+    exit 0
 fi
 
 if [ "$mode" = --graphics-config ]; then
