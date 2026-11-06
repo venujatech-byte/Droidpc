@@ -318,19 +318,21 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     mkdir "$cgroup_guest"
     printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/cgroup.subtree_control"
     mkdir "$cgroup_guest/init"
+    printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/init/cgroup.subtree_control"
     mkdir "$cgroup_guest/init/droidpc-init"
     {
         printf '%s\n' '#!/bin/sh' 'set -eu'
-        printf 'cgroup_init=%s/init\n' "$cgroup_guest"
+        printf 'cgroup_root=%s/init/droidpc-init\n' "$cgroup_guest"
         cat <<'SH'
-printf '%s\n' "$$" > "$cgroup_init/cgroup.procs"
+printf '%s\n' "$$" > "$cgroup_root/cgroup.procs"
 exec /usr/bin/unshare --cgroup -- /bin/sh -c '
-    cgroup_init=$1
+    cgroup_root=$1
     shift
-    printf "%s\\n" "$$" > "$cgroup_init/droidpc-init/cgroup.procs"
-    printf "+cpu +memory +pids" > "$cgroup_init/cgroup.subtree_control"
+    mkdir "$cgroup_root/android-init"
+    printf "%s\\n" "$$" > "$cgroup_root/android-init/cgroup.procs"
+    printf "+cpu +memory +pids" > "$cgroup_root/cgroup.subtree_control"
     exec "$@"
-' droidpc-cgroup-v2 "$cgroup_init" "$@"
+' droidpc-cgroup-v2 "$cgroup_root" "$@"
 SH
     } > "$tmp/enter-cgroup.sh"
     chmod 0700 "$tmp/enter-cgroup.sh"
@@ -860,7 +862,7 @@ set -- "$@" \
         --tmpfs /apex \
         --tmpfs /linkerconfig
 if [ -n "$cgroup_manager" ]; then
-    set -- "$@" --bind "$cgroup_guest/init" /sys/fs/cgroup
+    set -- "$@" --bind "$cgroup_guest/init/droidpc-init" /sys/fs/cgroup
 fi
 if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ -n "$render_node" ] && [ "$gralloc_backend" = minigbm_gbm_mesa ]; then
     for abi in lib lib64; do

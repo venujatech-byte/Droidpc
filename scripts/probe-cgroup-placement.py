@@ -19,37 +19,39 @@ def membership():
     return path
 
 
-def child(init):
+def child(bootstrap):
     if membership() != Path('/'):
-        raise RuntimeError('Cgroup namespace is not rooted at init')
-    (init / 'droidpc-init' / 'cgroup.procs').write_text(str(os.getpid()))
-    (init / 'cgroup.subtree_control').write_text(
+        raise RuntimeError('Cgroup namespace is not rooted at droidpc-init')
+    android_init = bootstrap / 'android-init'
+    android_init.mkdir()
+    (android_init / 'cgroup.procs').write_text(str(os.getpid()))
+    (bootstrap / 'cgroup.subtree_control').write_text(
         '+cpu +memory +pids'
     )
-    if membership() != Path('/droidpc-init'):
-        raise RuntimeError('Child did not move into its init-owned cgroup')
+    if membership() != Path('/android-init'):
+        raise RuntimeError('Child did not move below the namespace root')
     enabled = set(
-        (init / 'cgroup.subtree_control').read_text().split()
+        (bootstrap / 'cgroup.subtree_control').read_text().split()
     )
     if not CONTROLLERS <= enabled:
-        raise RuntimeError(f'Init controllers not enabled: {enabled}')
+        raise RuntimeError(f'Namespace-root controllers not enabled: {enabled}')
     available = set(
-        (init / 'cgroup.controllers').read_text().split()
+        (bootstrap / 'cgroup.controllers').read_text().split()
     )
     if not CONTROLLERS <= available:
-        raise RuntimeError(f'Init controllers unavailable: {available}')
-    if init.name != 'init':
-        raise RuntimeError('Unexpected init cgroup path')
-    if (init.parent / 'cgroup.procs').read_text().strip():
-        raise RuntimeError('Guest parent still contains a process')
+        raise RuntimeError(f'Namespace-root controllers unavailable: {available}')
+    if bootstrap.name != 'droidpc-init':
+        raise RuntimeError('Unexpected namespace root cgroup')
+    if (bootstrap.parent / 'cgroup.procs').read_text().strip():
+        raise RuntimeError('Init cgroup still contains a process')
 
-    service = init / 'droidpc-test-service'
+    service = bootstrap / 'droidpc-test-service'
     service.mkdir()
     (service / 'cgroup.procs').write_text(str(os.getpid()))
     if membership() != Path('/droidpc-test-service'):
         raise RuntimeError('Could not move a process below Android init')
-    print('PASS cgroup namespace rooted at init', flush=True)
-    print('PASS init enabled cpu memory pids for child services', flush=True)
+    print('PASS cgroup namespace and mount root align at droidpc-init', flush=True)
+    print('PASS namespace root enabled cpu memory pids for child groups', flush=True)
     print('PASS process moved into an init-owned service cgroup', flush=True)
 
 
@@ -70,7 +72,8 @@ def parent():
     guest = root / 'guest'
     init = guest / 'init'
     bootstrap = init / 'droidpc-init'
-    service = init / 'droidpc-test-service'
+    android_init = bootstrap / 'android-init'
+    service = bootstrap / 'droidpc-test-service'
     manager.mkdir()
     (manager / 'cgroup.procs').write_text(str(os.getpid()))
     (root / 'cgroup.subtree_control').write_text(
@@ -81,16 +84,19 @@ def parent():
         '+cpu +memory +pids'
     )
     init.mkdir()
+    (init / 'cgroup.subtree_control').write_text(
+        '+cpu +memory +pids'
+    )
     bootstrap.mkdir()
     try:
         pid = os.fork()
         if pid == 0:
-            (init / 'cgroup.procs').write_text(str(os.getpid()))
+            (bootstrap / 'cgroup.procs').write_text(str(os.getpid()))
             os.execv('/usr/bin/unshare', [
                 'unshare', '--user', '--map-auto',
                 '--map-root-user', '--cgroup',
                 '/usr/bin/python3', str(Path(__file__).resolve()),
-                'child', str(init),
+                'child', str(bootstrap),
             ])
         _, status = os.waitpid(pid, 0)
         if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
@@ -98,8 +104,13 @@ def parent():
     finally:
         if service.exists():
             service.rmdir()
+        if android_init.exists():
+            android_init.rmdir()
         if init.exists():
             if bootstrap.exists():
+                (bootstrap / 'cgroup.subtree_control').write_text(
+                    '-cpu -memory -pids'
+                )
                 bootstrap.rmdir()
             (init / 'cgroup.subtree_control').write_text(
                 '-cpu -memory -pids'

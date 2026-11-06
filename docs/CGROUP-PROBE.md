@@ -64,11 +64,11 @@ This follows the [systemd delegation contract][delegation] and the kernel's
 The opt-in runtime path (`DROIDPC_CGROUP_V2=1`) starts in a private delegated
 user systemd scope, moves every process in that scope (including the `sudo`
 monitor) into a `manager` leaf, and creates a separate `guest/init` hierarchy.
-The launcher creates the cgroup namespace while its process is in `init`, then
-moves into a `droidpc-init` leaf and enables `cpu`, `memory` and `pids` on the
-now-empty namespace root. Bubblewrap starts Android in that namespace, so its
-`/sys/fs/cgroup` root and `/proc/1/cgroup` paths agree, and init can create
-service groups beneath the root.
+The launcher enters a `droidpc-init` leaf and creates the cgroup namespace
+there. It then moves into an `android-init` child and enables `cpu`, `memory`
+and `pids` on the now-empty namespace root. Bubblewrap mounts that root at
+`/sys/fs/cgroup`, so the mount and `/proc/1/cgroup` paths agree, and Android
+init can create service groups beneath the root.
 The default launch does not change. The runtime still needs verification on a
 full Android boot, including that Android init can create and populate its
 per-service cgroups. Do not write to the current terminal scope or enable
@@ -88,9 +88,9 @@ systemd-run --user --wait --pipe --collect \
 It uses only that temporary delegated unit. The parent moves itself into
 `manager`, enables controllers on the empty delegated root, then creates
 `guest/init` and creates a `droidpc-init` child. The child creates a cgroup
-namespace while still in `init`, then moves into `droidpc-init` and enables
-controllers on the empty namespace root, matching the runtime wrapper. It
-verifies namespace-root controllers and creates a service cgroup to check
+namespace while in `droidpc-init`, moves into an `android-init` child, then
+enables controllers on the empty namespace root, matching the runtime wrapper.
+It verifies namespace-root controllers and creates a service cgroup to check
 child placement. Cleanup removes the temporary service and guest cgroups;
 systemd collects the unit. This checks placement mechanics without starting
 Android or writing outside the assigned subtree.
