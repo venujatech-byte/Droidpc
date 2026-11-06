@@ -38,7 +38,11 @@ fi
 
 printf 'DROIDPC_GUEST_HOST_PID=%s\n' "$found"
 guest=/proc/$found/root
-set -- nsenter --target "$found" --mount --pid --net --root --wdns=/ --
+if [ "$mode" = --cgroup ]; then
+    set -- nsenter --target "$found" --mount --pid --net --cgroup --root --wdns=/ --
+else
+    set -- nsenter --target "$found" --mount --pid --net --root --wdns=/ --
+fi
 if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     set -- runcon -t droidpc_probe_t -- "$@"
 fi
