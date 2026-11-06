@@ -210,7 +210,9 @@ cleanup() {
         printf '%s\n' '-cpu -memory -pids' > "$cgroup_guest/cgroup.subtree_control" 2>/dev/null || true
         rmdir "$cgroup_guest" 2>/dev/null || true
         printf '%s\n' '-cpu -memory -pids' > "$cgroup_root/cgroup.subtree_control" 2>/dev/null || true
-        printf '%s\n' "$$" > "$cgroup_root/cgroup.procs" 2>/dev/null || true
+        for cgroup_pid in $(cat "$cgroup_manager/cgroup.procs" 2>/dev/null || true); do
+            printf '%s\n' "$cgroup_pid" > "$cgroup_root/cgroup.procs" 2>/dev/null || true
+        done
         rmdir "$cgroup_manager" 2>/dev/null || true
     fi
     umount "$tmp/network.ns" 2>/dev/null || true
@@ -235,7 +237,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
-    membership=$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)
+    membership=${DROIDPC_DELEGATED_CGROUP:-}
     case "$membership" in
         /*) ;;
         *) echo "No cgroup v2 membership found" >&2; exit 1 ;;
@@ -271,6 +273,7 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
         esac
         printf '%s\n' "$cgroup_pid" > "$cgroup_manager/cgroup.procs"
     done
+    printf '%s\n' "$$" > "$cgroup_manager/cgroup.procs"
     if [ -n "$(cat "$cgroup_root/cgroup.procs")" ]; then
         echo "Could not empty the delegated cgroup" >&2
         exit 1

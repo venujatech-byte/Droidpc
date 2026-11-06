@@ -28,9 +28,10 @@ pub fn run() -> ExitCode {
                 "--scope",
                 "--property=Delegate=cpu memory pids",
                 "--",
-                "sudo",
-                "env",
-                "DROIDPC_PROBE_CGROUP_V2=1",
+                "/bin/sh",
+                "-c",
+                "membership=$(awk -F: '$1 == \"0\" { print $3; exit }' /proc/self/cgroup); case \"$membership\" in */run-*.scope) ;; *) echo \"Expected a private transient systemd scope; found: $membership\" >&2; exit 1 ;; esac; exec sudo env DROIDPC_PROBE_CGROUP_V2=1 DROIDPC_DELEGATED_CGROUP=\"$membership\" \"$@\"",
+                "droidpc-cgroup-launch",
             ]);
             command
         } else {
