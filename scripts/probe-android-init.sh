@@ -318,21 +318,14 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     mkdir "$cgroup_guest"
     printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/cgroup.subtree_control"
     mkdir "$cgroup_guest/init"
+    mkdir "$cgroup_guest/init/droidpc-init"
+    printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/init/cgroup.subtree_control"
     {
         printf '%s\n' '#!/bin/sh'
-        printf 'printf "%%s\\n" "$$" > "%s/init/cgroup.procs"\n' "$cgroup_guest"
+        printf 'printf "%%s\\n" "$$" > "%s/init/droidpc-init/cgroup.procs"\n' "$cgroup_guest"
         printf '%s\n' 'exec "$@"'
     } > "$tmp/enter-cgroup.sh"
     chmod 0700 "$tmp/enter-cgroup.sh"
-    cat > "$tmp/enter-android-init.sh" <<'SH'
-#!/system/bin/sh
-set -e
-mkdir /sys/fs/cgroup/droidpc-init
-printf '%s\n' "$$" > /sys/fs/cgroup/droidpc-init/cgroup.procs
-printf '%s\n' '+cpu +memory +pids' > /sys/fs/cgroup/cgroup.subtree_control
-exec "$@"
-SH
-    chmod 0700 "$tmp/enter-android-init.sh"
     echo "HOST_CGROUP_V2_DELEGATED=$membership"
 fi
 
@@ -856,9 +849,7 @@ set -- "$@" \
         --tmpfs /apex \
         --tmpfs /linkerconfig
 if [ -n "$cgroup_manager" ]; then
-    set -- "$@" \
-        --bind "$cgroup_guest/init" /sys/fs/cgroup \
-        --ro-bind "$tmp/enter-android-init.sh" /tmp/droidpc-enter-android-init.sh
+    set -- "$@" --bind "$cgroup_guest/init" /sys/fs/cgroup
 fi
 if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ -n "$render_node" ] && [ "$gralloc_backend" = minigbm_gbm_mesa ]; then
     for abi in lib lib64; do
@@ -914,11 +905,7 @@ if [ -n "$render_node" ]; then
             "/sys/$subtree"
     done
 fi
-if [ -n "$cgroup_manager" ]; then
-    set -- "$@" --chdir / /system/bin/sh /tmp/droidpc-enter-android-init.sh /system/bin/init second_stage
-else
-    set -- "$@" --chdir / /system/bin/init second_stage
-fi
+set -- "$@" --chdir / /system/bin/init second_stage
 if [ "${DROIDPC_PROBE_HOST_CAPS:-0}" = 1 ]; then
     echo "WARNING: Android init has host-level capabilities inside private namespaces."
     echo "Requested graphics allocator: $gralloc_backend"

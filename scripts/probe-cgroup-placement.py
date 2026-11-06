@@ -20,12 +20,8 @@ def membership():
 
 
 def child(init):
-    if membership() != Path('/'):
-        raise RuntimeError('Guest cgroup namespace root is not /')
-    bootstrap = init / 'droidpc-init'
-    bootstrap.mkdir()
-    (bootstrap / 'cgroup.procs').write_text(str(os.getpid()))
-    (init / 'cgroup.subtree_control').write_text('+cpu +memory +pids')
+    if membership() != Path('/droidpc-init'):
+        raise RuntimeError('Child did not start in its init-owned cgroup')
     enabled = set(
         (init / 'cgroup.subtree_control').read_text().split()
     )
@@ -67,6 +63,7 @@ def parent():
     manager = root / 'manager'
     guest = root / 'guest'
     init = guest / 'init'
+    bootstrap = init / 'droidpc-init'
     service = init / 'droidpc-test-service'
     manager.mkdir()
     (manager / 'cgroup.procs').write_text(str(os.getpid()))
@@ -78,10 +75,14 @@ def parent():
         '+cpu +memory +pids'
     )
     init.mkdir()
+    bootstrap.mkdir()
+    (init / 'cgroup.subtree_control').write_text(
+        '+cpu +memory +pids'
+    )
     try:
         pid = os.fork()
         if pid == 0:
-            (init / 'cgroup.procs').write_text(str(os.getpid()))
+            (bootstrap / 'cgroup.procs').write_text(str(os.getpid()))
             os.execv('/usr/bin/unshare', [
                 'unshare', '--user', '--map-auto',
                 '--map-root-user', '--cgroup',
@@ -95,7 +96,6 @@ def parent():
         if service.exists():
             service.rmdir()
         if init.exists():
-            bootstrap = init / 'droidpc-init'
             if bootstrap.exists():
                 bootstrap.rmdir()
             (init / 'cgroup.subtree_control').write_text(
