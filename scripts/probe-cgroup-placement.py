@@ -20,8 +20,14 @@ def membership():
 
 
 def child(init):
+    if membership() != Path('/'):
+        raise RuntimeError('Cgroup namespace is not rooted at init')
+    (init / 'droidpc-init' / 'cgroup.procs').write_text(str(os.getpid()))
+    (init / 'cgroup.subtree_control').write_text(
+        '+cpu +memory +pids'
+    )
     if membership() != Path('/droidpc-init'):
-        raise RuntimeError('Child did not start in its init-owned cgroup')
+        raise RuntimeError('Child did not move into its init-owned cgroup')
     enabled = set(
         (init / 'cgroup.subtree_control').read_text().split()
     )
@@ -76,13 +82,10 @@ def parent():
     )
     init.mkdir()
     bootstrap.mkdir()
-    (init / 'cgroup.subtree_control').write_text(
-        '+cpu +memory +pids'
-    )
     try:
         pid = os.fork()
         if pid == 0:
-            (bootstrap / 'cgroup.procs').write_text(str(os.getpid()))
+            (init / 'cgroup.procs').write_text(str(os.getpid()))
             os.execv('/usr/bin/unshare', [
                 'unshare', '--user', '--map-auto',
                 '--map-root-user', '--cgroup',

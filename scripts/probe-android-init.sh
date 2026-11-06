@@ -319,11 +319,19 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/cgroup.subtree_control"
     mkdir "$cgroup_guest/init"
     mkdir "$cgroup_guest/init/droidpc-init"
-    printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/init/cgroup.subtree_control"
     {
-        printf '%s\n' '#!/bin/sh'
-        printf 'printf "%%s\\n" "$$" > "%s/init/droidpc-init/cgroup.procs"\n' "$cgroup_guest"
-        printf '%s\n' 'exec "$@"'
+        printf '%s\n' '#!/bin/sh' 'set -eu'
+        printf 'cgroup_init=%s/init\n' "$cgroup_guest"
+        cat <<'SH'
+printf '%s\n' "$$" > "$cgroup_init/cgroup.procs"
+exec /usr/bin/unshare --cgroup -- /bin/sh -c '
+    cgroup_init=$1
+    shift
+    printf "%s\\n" "$$" > "$cgroup_init/droidpc-init/cgroup.procs"
+    printf "+cpu +memory +pids" > "$cgroup_init/cgroup.subtree_control"
+    exec "$@"
+' droidpc-cgroup-v2 "$cgroup_init" "$@"
+SH
     } > "$tmp/enter-cgroup.sh"
     chmod 0700 "$tmp/enter-cgroup.sh"
     echo "HOST_CGROUP_V2_DELEGATED=$membership"
@@ -791,9 +799,12 @@ printf '4\n' > "$tmp/proc-sys/kernel/kptr_restrict"
 status=0
 set -- /usr/bin/bwrap --info-fd 3 \
         --unshare-pid --unshare-ipc --unshare-uts \
-        --unshare-net --unshare-cgroup \
+        --unshare-net \
         --die-with-parent --as-pid-1 \
         --clearenv --cap-add ALL
+if [ -z "$cgroup_manager" ]; then
+    set -- "$@" --unshare-cgroup
+fi
 if [ "${DROIDPC_PROBE_HOST_CAPS:-0}" = 1 ]; then
     set -- "$@" \
         --cap-drop CAP_SYS_BOOT --cap-drop CAP_SYS_MODULE \
