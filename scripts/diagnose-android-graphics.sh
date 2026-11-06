@@ -61,7 +61,7 @@ if [ "$mode" = --cgroup ]; then
     timeout --kill-after=2s 10s "$@" /system/bin/sh -c '
         echo "init=$(cat /proc/1/cgroup)"
         echo "mount=$(grep /sys/fs/cgroup /proc/1/mountinfo)"
-        for group in /sys/fs/cgroup /sys/fs/cgroup/droidpc-init; do
+        for group in /sys/fs/cgroup /sys/fs/cgroup/android-init; do
             [ -d "$group" ] || continue
             echo "GROUP=$group"
             for file in cgroup.controllers cgroup.subtree_control cgroup.procs; do
