@@ -19,28 +19,32 @@ def membership():
     return path
 
 
-def child(guest):
+def child(init):
     if membership() != Path('/'):
         raise RuntimeError('Guest cgroup namespace root is not /')
-    if guest.name != 'guest' or guest.parent.name != UNIT:
-        raise RuntimeError('Unexpected guest cgroup path')
-    leaf = guest / 'init'
-    leaf.mkdir()
-    (leaf / 'cgroup.procs').write_text(str(os.getpid()))
-    if membership() != Path('/init'):
-        raise RuntimeError('Init process is not in its child leaf')
-    if (guest / 'cgroup.procs').read_text().strip():
-        raise RuntimeError('Guest parent still contains a process')
-    (guest / 'cgroup.subtree_control').write_text(
-        '+cpu +memory +pids'
-    )
     enabled = set(
-        (guest / 'cgroup.subtree_control').read_text().split()
+        (init / 'cgroup.subtree_control').read_text().split()
     )
     if not CONTROLLERS <= enabled:
-        raise RuntimeError(f'Controllers not enabled: {enabled}')
-    print('PASS guest namespace root and init leaf', flush=True)
-    print('PASS guest child controllers: cpu memory pids', flush=True)
+        raise RuntimeError(f'Init controllers not enabled: {enabled}')
+    available = set(
+        (init / 'cgroup.controllers').read_text().split()
+    )
+    if not CONTROLLERS <= available:
+        raise RuntimeError(f'Init controllers unavailable: {available}')
+    if init.name != 'init':
+        raise RuntimeError('Unexpected init cgroup path')
+    if (init.parent / 'cgroup.procs').read_text().strip():
+        raise RuntimeError('Guest parent still contains a process')
+
+    service = init / 'droidpc-test-service'
+    service.mkdir()
+    (service / 'cgroup.procs').write_text(str(os.getpid()))
+    if membership() != Path('/droidpc-test-service'):
+        raise RuntimeError('Could not move a process below Android init')
+    print('PASS cgroup namespace rooted at init', flush=True)
+    print('PASS init enabled cpu memory pids for child services', flush=True)
+    print('PASS process moved into an init-owned service cgroup', flush=True)
 
 
 def parent():
@@ -58,29 +62,52 @@ def parent():
 
     manager = root / 'manager'
     guest = root / 'guest'
+    init = guest / 'init'
+    service = init / 'droidpc-test-service'
     manager.mkdir()
     (manager / 'cgroup.procs').write_text(str(os.getpid()))
     (root / 'cgroup.subtree_control').write_text(
         '+cpu +memory +pids'
     )
     guest.mkdir()
+    (guest / 'cgroup.subtree_control').write_text(
+        '+cpu +memory +pids'
+    )
+    init.mkdir()
+    (init / 'cgroup.subtree_control').write_text(
+        '+cpu +memory +pids'
+    )
     try:
         pid = os.fork()
         if pid == 0:
-            (guest / 'cgroup.procs').write_text(str(os.getpid()))
+            (init / 'cgroup.procs').write_text(str(os.getpid()))
             os.execv('/usr/bin/unshare', [
                 'unshare', '--user', '--map-auto',
                 '--map-root-user', '--cgroup',
                 '/usr/bin/python3', str(Path(__file__).resolve()),
-                'child', str(guest),
+                'child', str(init),
             ])
         _, status = os.waitpid(pid, 0)
         if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
             raise RuntimeError(f'Guest child failed: status {status}')
     finally:
-        if (guest / 'init').exists():
-            (guest / 'init').rmdir()
+        if service.exists():
+            service.rmdir()
+        if init.exists():
+            (init / 'cgroup.subtree_control').write_text(
+                '-cpu -memory -pids'
+            )
+            init.rmdir()
+        if guest.exists():
+            (guest / 'cgroup.subtree_control').write_text(
+                '-cpu -memory -pids'
+            )
         guest.rmdir()
+        (root / 'cgroup.subtree_control').write_text(
+            '-cpu -memory -pids'
+        )
+        (root / 'cgroup.procs').write_text(str(os.getpid()))
+        manager.rmdir()
     print('PASS temporary guest cgroup removed')
 
 

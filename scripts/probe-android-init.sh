@@ -241,6 +241,10 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
         *) echo "No cgroup v2 membership found" >&2; exit 1 ;;
     esac
     case "$membership" in
+        */run-*.scope) ;;
+        *) echo "Expected a private transient systemd scope" >&2; exit 1 ;;
+    esac
+    case "$membership" in
         *'/../'*|*/..|*'/./'*|*/.|*'//'*)
             echo "Unsafe cgroup v2 membership: $membership" >&2
             exit 1
@@ -254,16 +258,24 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
             *) echo "Delegated cgroup lacks $controller" >&2; exit 1 ;;
         esac
     done
-    current_processes=$(cat "$cgroup_root/cgroup.procs")
-    if [ "$current_processes" != "$$" ]; then
-        echo "Delegated cgroup must contain only this launcher process" >&2
-        exit 1
-    fi
     cgroup_manager=$cgroup_root/manager
     cgroup_guest=$cgroup_root/guest
     mkdir "$cgroup_manager"
     cgroup_active=1
-    printf '%s\n' "$$" > "$cgroup_manager/cgroup.procs"
+    for cgroup_pid in $(cat "$cgroup_root/cgroup.procs"); do
+        case "$cgroup_pid" in
+            ''|*[!0-9]*) echo "Invalid delegated process ID" >&2; exit 1 ;;
+        esac
+        printf '%s\n' "$cgroup_pid" > "$cgroup_manager/cgroup.procs"
+    done
+    if [ -n "$(cat "$cgroup_root/cgroup.procs")" ]; then
+        echo "Could not empty the delegated cgroup" >&2
+        exit 1
+    fi
+    if ! grep -qx "$$" "$cgroup_manager/cgroup.procs"; then
+        echo "Launcher was not moved into its manager cgroup" >&2
+        exit 1
+    fi
     printf '%s\n' '+cpu +memory +pids' > "$cgroup_root/cgroup.subtree_control"
     mkdir "$cgroup_guest"
     printf '%s\n' '+cpu +memory +pids' > "$cgroup_guest/cgroup.subtree_control"

@@ -8,10 +8,12 @@
   device-check evidence reports `lock buffer failed for format 0x21` for the
   still path and `stop failed` for video. These are known camera limitations,
   not evidence that shared storage caused the camera failure.
-- The opt-in `DROIDPC_CGROUP_V2=1` launch path was added in `d07e3d7`, but it
-  has not been exercised in the user's Android session. The agent sandbox
-  cannot connect to the user's systemd user bus, so host delegation and guest
-  task-profile behavior remain unverified here.
+- The first user run of `DROIDPC_CGROUP_V2=1` stopped before Android boot:
+  `systemd-run --scope` put both the sudo monitor and launcher in the delegated
+  cgroup, while the original setup expected one PID. The launcher now moves
+  every process in its private `run-*.scope` into `manager` before enabling
+  controllers. This fix needs a repeat user-session run; the agent sandbox
+  cannot connect to the user's systemd bus.
 - Latest host-capability probe reached `sys.boot_completed=1` before the
   outer 180-second timeout. SurfaceFlinger, zygote, the graphics allocator and
   HWC were running; ActivityManager and PackageManager checks succeeded. The

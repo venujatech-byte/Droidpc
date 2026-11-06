@@ -61,10 +61,11 @@ per-process and per-thread scheduling requirements.
 This follows the [systemd delegation contract][delegation] and the kernel's
 [cgroup v2 rules][cgroups]. The probe uses its own host setup.
 
-The opt-in runtime path (`DROIDPC_CGROUP_V2=1`) starts in a delegated user
-systemd scope, moves the host supervisor into a `manager` leaf, and creates a
-separate `guest/init` hierarchy with `cpu`, `memory` and `pids` enabled at
-each parent. Bubblewrap starts Android in a cgroup namespace rooted at `init`.
+The opt-in runtime path (`DROIDPC_CGROUP_V2=1`) starts in a private delegated
+user systemd scope, moves every process in that scope (including the `sudo`
+monitor) into a `manager` leaf, and creates a separate `guest/init` hierarchy
+with `cpu`, `memory` and `pids` enabled at each parent. Bubblewrap starts
+Android in a cgroup namespace rooted at `init`.
 The default launch does not change. The runtime still needs verification on a
 full Android boot, including that Android init can create and populate its
 per-service cgroups. Do not write to the current terminal scope or enable
@@ -81,15 +82,19 @@ systemd-run --user --wait --pipe --collect \
   /usr/bin/python3 "$PWD/scripts/probe-cgroup-placement.py"
 ```
 
-It uses only that temporary delegated unit. A child enters a cgroup
-namespace rooted at `guest`, moves to `guest/init`, and enables controllers
-on the now-empty `guest` parent. The script removes its guest leaves;
-systemd collects the unit. This checks placement mechanics without
-starting Android or writing outside the assigned subtree.
-Observed on this host: all three checks passed in 135 ms. The transient
-service reported success and was collected. This proves the hierarchy
-placement pattern; it does not yet prove Android's profiles or service
-process placement.
+It uses only that temporary delegated unit. The parent moves itself into
+`manager`, enables controllers on the empty delegated root, then creates
+`guest/init` and enables the same controllers at both levels. The child moves
+into `init` before creating a cgroup namespace, as the runtime wrapper does.
+It then verifies that the namespace root has the expected controllers and
+creates a service cgroup beneath that root. Cleanup removes the temporary
+service and guest cgroups; systemd collects the unit. This checks placement
+mechanics without starting Android or writing outside the assigned subtree.
+
+The previous version of this probe passed on the host, but rooted its cgroup
+namespace at `guest` and moved the child into `init` afterward. That did not
+match the runtime launch path. The updated probe needs a host run; it has not
+been run from the restricted agent sandbox.
 
 ## Guest cgroups: configuration work remains
 
