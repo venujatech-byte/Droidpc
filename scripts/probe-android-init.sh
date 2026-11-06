@@ -289,6 +289,7 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     cgroup_guest=$cgroup_root/guest
     mkdir "$cgroup_manager"
     cgroup_active=1
+    printf '%s\n' "$$" > "$cgroup_manager/cgroup.procs"
     while IFS= read -r cgroup_pid; do
         case "$cgroup_pid" in
             ''|*[!0-9]*) echo "Invalid delegated process ID" >&2; exit 1 ;;
