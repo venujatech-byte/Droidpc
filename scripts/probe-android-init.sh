@@ -242,7 +242,10 @@ if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     esac
     case "$membership" in
         */run-*.scope) ;;
-        *) echo "Expected a private transient systemd scope" >&2; exit 1 ;;
+        *)
+            echo "Expected a private transient systemd scope; found: $membership" >&2
+            exit 1
+            ;;
     esac
     case "$membership" in
         *'/../'*|*/..|*'/./'*|*/.|*'//'*)
