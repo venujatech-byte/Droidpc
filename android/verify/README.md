@@ -1,0 +1,80 @@
+# Check a Droidpc Android image pair
+
+Use the release-specific, unpacked `system.img` and `vendor.img`, not the ZIPs.
+The default check uses Python 3's standard library and does not mount, change,
+or execute anything from the images. It does not need root.
+
+From the repository root:
+
+```sh
+python3 android/verify/verify_image_pair.py \
+  --manifest /path/to/trusted/image-pair.json \
+  /path/to/system.img /path/to/vendor.img
+```
+
+Use a manifest obtained or authenticated independently of the image downloads.
+The check compares the **unpacked** image sizes and SHA-256 values against that
+manifest. A manifest generated beside local build outputs describes their bytes;
+it does not authenticate the source, toolchain or publisher. The optional
+`source_lock_sha256` field is only checked for valid syntax here. Check it
+against the actual source lock separately.
+
+Omit `--manifest` to record observations for a candidate. On success, the
+command prints JSON to stdout with both image sizes, hashes and ext4 header
+fields. `manifest_comparison` is `matched` or `not_requested`. In either mode
+it rejects Android sparse images, absent ext-family magic or extents, impossible
+block geometry, and identical system/vendor contents. Exit 1 means validation
+or reading failed, and exit 2 means incorrect CLI use.
+
+The format check is not a filesystem integrity check. The manifest architecture
+is an expectation, not a finding from the image. A hash is not a signature, a
+passing check is not permission for privileged parsing, and a match does not
+prove that the images boot or that the guest can expose two native windows.
+This tool does not install images or change the current launcher.
+
+## Before using a candidate on a Linux desktop
+
+1. Keep the known working image pair and Android user data unchanged. Use a
+   separate, disposable profile. Record the candidate release, source lock,
+   trusted image hashes, host distro/kernel, GPU/driver, and compositor.
+2. In an isolated development environment, inspect independently verified images
+   with the existing Linux `debugfs` tool, without `-w` or `sudo`:
+
+   ```sh
+   images=/path/to/disposable/image-directory
+   debugfs -R 'stat /system/bin/init' "$images/system.img"
+   debugfs -R 'cat /system/build.prop' "$images/system.img"
+   debugfs -R 'cat /build.prop' "$images/vendor.img"
+   debugfs -R 'ls /etc/vintf' "$images/vendor.img"
+   ```
+
+   For the initial target, check system-as-root and separate vendor layout,
+   Android 13/API 33, the expected x86_64 ABI and matching device/target
+   identities. Confirm framework/vendor manifests and compatibility matrices
+   match as part of the build. Property values alone are not proof of
+   architecture or functional services.
+3. From the disposable Linux Wayland session, run the existing read-only
+   [doctor](../../DOCTOR.md) with `--images "$images"`:
+
+   ```sh
+   cargo run -p droidpc-cli -- doctor --images "$images"
+   ```
+
+   Check BinderFS support, ext4/loop devices, private namespaces, cgroup v2,
+   the Wayland socket and DRM render-node access. Doctor does not allocate
+   Binder devices, check effective resource limits, or boot Android.
+4. Treat runtime validation as a separate gate. Do not expose untrusted apps
+   to the development probe. Under an enforcing, suitably confined test setup,
+   verify a fresh Android boot and framework readiness, clean stop/restart with
+   persistent data, and recovery from a failed boot. Then follow the
+   [two-app native-window experiment](../../docs/NATIVE_APP_ROADMAP.md) with
+   the capture viewer off. A visible captured display does not pass this gate.
+
+## Tests
+
+```sh
+python3 -B -m unittest discover -s android/verify
+```
+
+The fixtures are small synthetic files. These tests do not use a real Android
+image, mount a filesystem, or run the launcher.
