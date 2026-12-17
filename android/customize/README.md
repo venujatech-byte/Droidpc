@@ -24,7 +24,8 @@ python3 -m unittest discover -s android/customize -p 'test_*.py'
 - Guest-facing brand, manufacturer and model are DroidPC. The system partition
   declares these values and explicitly sets the three generic Android properties:
   without explicit values, Android init can prefer product or vendor properties
-  over system properties.
+  over system properties. Waydroid additionally [imports its vendor property file
+  last][prop-import], so check the live values after host-specific setup.
 - The [upstream x86_64 product name][target], device identifier, vendor brand
   ('waydroid'), HAL/Binder namespaces, upstream app IDs and source credits stay
   intact. The host reads the vendor brand from the vendor partition. Android's
@@ -58,7 +59,10 @@ rights before shipping. See [Waydroid licensing][waydroid-licensing] and
 [Android source licensing][aosp-licensing].
 
 A userdebug image can include public test keys. It is not suitable for public
-release or production use. Public distribution needs private release signing
+release or production use. The upstream SDK 33 patches also [turn off ADB
+authentication][adb-auth]; do not expose ADB, and require a reviewed production
+debug and network policy before release. Public distribution needs private
+release signing
 (including applicable APK/APEX and update verification keys), an authenticated
 image/update manifest, and a tested data migration path. Do not store private
 keys in source control, patch files or build artifacts. See [Android's release
@@ -71,3 +75,5 @@ signing guide][signing].
 [waydroid-licensing]: https://waydro.id/licensing.html
 [aosp-licensing]: https://source.android.com/docs/setup/contribute/licenses
 [signing]: https://source.android.com/docs/core/ota/sign_builds
+[prop-import]: https://github.com/waydroid/android_vendor_waydroid/blob/lineage-20/waydroid-patches/base-patches-33/system/core/0015-init-Import-waydroid.prop-last.patch
+[adb-auth]: https://github.com/waydroid/android_vendor_waydroid/blob/lineage-20/waydroid-patches/base-patches-33/vendor/lineage/0003-lineage-Disable-adb-secure.patch

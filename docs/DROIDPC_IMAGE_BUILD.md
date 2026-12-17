@@ -70,10 +70,10 @@ enough available RAM. The file remains on disk until you remove it.
 ## Install tools on Ubuntu 22.04
 
 Enable the standard Ubuntu `universe` repository if your cloud image
-omits it. Use the packaged `repo` launcher (`multiverse`) or the
-[verified upstream install][aosp]. Do not fetch old compatibility
-libraries from an unofficial mirror. LineageOS 20 provides its build JDK
-in the source tree.
+omits it. LineageOS 20 provides its build JDK in the source tree.
+Do not fetch old compatibility libraries from an unofficial mirror.
+Install the current **standalone Repo launcher**, not Ubuntu 22.04's old
+packaged `repo`. Its first initialization needs modern Repo options.
 
 ```bash
 sudo apt update
@@ -84,10 +84,22 @@ sudo apt install bc bison build-essential ca-certificates curl e2fsprogs \
   libsdl1.2-dev libssl-dev libxml2 libxml2-utils lz4 lzop pngcrush \
   protobuf-compiler python3 python3-protobuf rsync schedtool squashfs-tools \
   tmux unzip xsltproc xxd yasm zip zlib1g-dev
-sudo apt install repo  # Skip if you used the verified upstream launcher.
 git lfs install
-repo version
 ```
+
+Follow [Google's signed Repo install][aosp] as your ordinary user.
+It installs `repo` in `~/bin`. In the same shell (inside `tmux`, if used),
+check that it is the one being run:
+
+```bash
+export PATH="$HOME/bin:$PATH"
+command -v repo
+repo --version
+repo init --help | grep -E -- '--git-lfs|--manifest-upstream-branch'
+```
+
+Stop if the last command doesn't show both options. Do not disable Repo
+signature verification to make initialization pass.
 
 Use an ordinary user for source sync and builds, not `sudo`. If Git asks
 for a committer identity when applying upstream patches, set your normal
@@ -95,6 +107,79 @@ Git name and email on this dedicated VM. The build syncs several upstream
 repositories. Save the whole build log and keep the resolved source lock
 with the image pair. A lock records revisions, not a promise of a
 byte-identical build or that an upstream server will keep every revision.
+
+## Capture the source lock and build
+
+Use the source kit or apply the ordered patches in your DroidPC checkout.
+Run these commands from that kit or checkout's root, not from inside the
+Android source tree. The workload does not require an Android GUI, Binder
+kernel device, GPU or Rust toolchain on the Ubuntu builder.
+
+Create a dedicated build directory you own on the mounted SSD. If the
+volume isn't writable as your user, ask the VM admin to create the new
+directory rather than making the volume globally writable. Set `WORK_DIR`
+to that directory. The three locations below must be siblings, not
+nested in one another or in the DroidPC checkout.
+
+```bash
+export WORK_DIR="$BUILD_DISK/droidpc-$USER"
+mkdir -p "$WORK_DIR"
+export TREE="$WORK_DIR/los20"
+export LOCK="$WORK_DIR/los20-lock"
+export IMAGES="$WORK_DIR/images-dev1"
+
+set -o pipefail
+python3 android/build/build.py capture \
+  --tree "$TREE" --lock "$LOCK" --jobs 4 \
+  2>&1 | tee "$WORK_DIR/capture.log"
+```
+
+The first capture resolves the current upstream sources and records a
+commit for each project. It is not a claim to reproduce the September
+2026 archives. Keep both files under `$LOCK`. Before executing upstream
+build code, review the resolved sources and patch queue. See the
+[build-tool notes](../android/build/README.md) for lock review and replay.
+If capture reached project sync and was interrupted, rerun the same
+command with `--resume`. Don't delete a partially downloaded tree.
+
+Enter the printed source-lock SHA-256 after review. Keep the log.
+
+```bash
+read -r -p 'Reviewed source-lock SHA-256: ' LOCK_SHA
+set -o pipefail
+python3 android/build/build.py build \
+  --tree "$TREE" --lock "$LOCK" --accept-lock-sha256 "$LOCK_SHA" \
+  --output "$IMAGES" --release dev1 --jobs 2 \
+  2>&1 | tee "$WORK_DIR/build-dev1.log"
+```
+
+After an interrupted compile, keep the partial output. If the preparation
+step succeeded, rerun the same command with `--resume`. If you see an
+out-of-memory failure, add `--resume` and try `--jobs 1`; use a larger VM
+if it still fails. If an upstream patch or the branding check fails, stop
+at that error. Do not skip failed patches, substitute one old image, or
+disable the checks to get an output. A successful build writes a new
+output directory with both raw images and the hash and provenance files.
+
+## Verify and transfer the pair
+
+```bash
+(cd "$IMAGES" && sha256sum -c SHA256SUMS)
+python3 android/verify/verify_image_pair.py \
+  --manifest "$IMAGES/image-pair.json" \
+  "$IMAGES/system.img" "$IMAGES/vendor.img"
+```
+
+Use your normal SSH transfer (for example, `scp` from the Linux desktop)
+to copy the whole output directory, the reviewed source-lock directory
+and the build log. On the desktop, compare the received images to hashes
+recorded on the Ubuntu builder, then repeat the checks. A checksum file
+from the same untrusted download is not a source of trust.
+
+On the first successful build, send the **image-pair manifest and the
+final build-log lines**, not the gigabyte-sized images. On failure, send
+the first specific error and its surrounding log. A successful build
+has not yet proved the guest can boot or run separate Wayland windows.
 
 ## Before handing images to the Linux desktop
 
@@ -104,7 +189,8 @@ byte-identical build or that an upstream server will keep every revision.
 - The cloud VM is a builder. A valid artifact still needs a separate
   Binder/Wayland Linux boot test, using a disposable profile. Do not
   replace the working image pair, delete `/data`, or share a debug image
-  as a production release.
+  as a production release. Keep ADB off the network and use only trusted
+  test workloads.
 - A source patch backs up code, not Android image binaries, build logs,
   app data, or signing keys. Keep those separately. Never put private
   signing keys or Android images into Git.
