@@ -1,15 +1,17 @@
 mod display;
 mod frame;
+mod input;
 mod texture;
 mod wheel;
 
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, Vec2};
 use eframe::glow::HasContext;
 use frame::Frame;
+use input::InputFrame;
 use std::{
     env,
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io,
     os::unix::{
         fs::{FileTypeExt, OpenOptionsExt},
         net::UnixStream,
@@ -31,7 +33,7 @@ struct Window {
     display: display::Display,
     texture: Option<texture::Texture>,
     size: [usize; 2],
-    input: mpsc::SyncSender<String>,
+    input: mpsc::SyncSender<InputFrame>,
     pressed: Option<([u32; 2], Instant)>,
     wheel: wheel::Wheel,
     started: Instant,
@@ -57,9 +59,20 @@ fn position(rect: Rect, size: [usize; 2], p: Pos2) -> Option<[u32; 2]> {
 
 impl Window {
     fn send(&self, command: String) {
+        self.send_frame(InputFrame::command(command));
+    }
+
+    fn send_frame(&self, frame: Result<InputFrame, &'static str>) {
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!("Android input not sent: {error}");
+                return;
+            }
+        };
         self.activity.store(true, Ordering::Relaxed);
         self.capture_thread.unpark();
-        if let Err(error) = self.input.try_send(command) {
+        if let Err(error) = self.input.try_send(frame) {
             eprintln!("Android input queue: {error}");
         }
     }
@@ -141,12 +154,8 @@ impl Window {
                     }
                 }
                 egui::Event::Text(text) | egui::Event::Paste(text) => {
-                    if text.len() <= 4000
-                        && text
-                            .bytes()
-                            .all(|b| b.is_ascii() && !b.is_ascii_control())
-                    {
-                        self.send(format!("text {}", text.replace(' ', "%s")));
+                    if !text.is_empty() {
+                        self.send_frame(InputFrame::text(&text));
                     }
                 }
                 egui::Event::MouseWheel { unit, delta, .. } => {
@@ -255,22 +264,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keep the reader alive between guest captures; a FIFO needs no video codec.
     let mut stream = OpenOptions::new().read(true).write(true).open(screen)?;
     let latest: Latest = Arc::new(Mutex::new(Ok(None)));
-    let (sender, receiver) = mpsc::sync_channel::<String>(64);
+    let (sender, receiver) = mpsc::sync_channel::<InputFrame>(64);
     thread::spawn(move || {
         let mut writer: Option<File> = None;
-        for command in receiver {
-            if writer.is_none() {
-                writer = OpenOptions::new()
-                    .write(true)
-                    .custom_flags(libc::O_NONBLOCK)
-                    .open(&input)
-                    .ok();
-            }
-            if let Some(file) = &mut writer {
-                // Commands fit PIPE_BUF, so nonblocking writes stay atomic.
-                let line = format!("{command}\n");
-                if file.write_all(line.as_bytes()).is_err() {
-                    writer = None;
+        let mut reported_failure = false;
+        for frame in receiver {
+            let result = (|| {
+                if writer.is_none() {
+                    let fifo = OpenOptions::new()
+                        .write(true)
+                        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                        .open(&input)?;
+                    if !fifo.metadata()?.file_type().is_fifo() {
+                        return Err(io::Error::other(
+                            "Android input path is not a FIFO",
+                        ));
+                    }
+                    writer = Some(fifo);
+                }
+                frame.write_to(writer.as_mut().unwrap())
+            })();
+            match result {
+                Ok(()) => reported_failure = false,
+                Err(error) => {
+                    if !reported_failure {
+                        eprintln!("Android input frame dropped: {error}");
+                        reported_failure = true;
+                    }
+                    // A full pipe is still connected. Closing our only writer
+                    // here can make the guest read EOF and exit.
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        writer = None;
+                    }
                 }
             }
         }
@@ -418,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn native_events_preserve_taps_keys_and_ascii_text() {
+    fn viewer_events_preserve_taps_keys_and_ascii_text() {
         let (sender, receiver) = mpsc::sync_channel(8);
         let mut window = Window {
             latest: Arc::new(Mutex::new(Ok(None))),
@@ -453,6 +478,8 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 },
                 egui::Event::Text("Hello world!".into()),
+                egui::Event::Paste(format!(" {}%s ", "x".repeat(1100))),
+                egui::Event::Paste("x".repeat(4096)),
                 egui::Event::Text("λ".into()),
                 egui::Event::Key {
                     key: Key::Escape,
@@ -469,9 +496,16 @@ mod tests {
             Rect::from_min_size(Pos2::new(25.0, 0.0), Vec2::new(50.0, 100.0)),
         );
         let _ = ctx.end_pass();
+        let mut wire = Vec::new();
+        for frame in receiver.try_iter() {
+            frame.write_to(&mut wire).unwrap();
+        }
         assert_eq!(
-            receiver.try_iter().collect::<Vec<_>>(),
-            ["tap 500 1000", "text Hello%sworld!", "key 4"]
+            String::from_utf8(wire).unwrap(),
+            format!(
+                "tap 500 1000\ntext-raw Hello world!\ntext-raw  {}%s \nkey 4\n",
+                "x".repeat(1100)
+            )
         );
     }
 }

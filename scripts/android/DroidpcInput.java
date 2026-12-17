@@ -1,14 +1,23 @@
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-/** Persistent wheel injection: no touch slop, synthetic flings or process per tick. */
+/** Persistent guest-side input bridge for the single-display fallback viewer. */
 public final class DroidpcInput {
+    // Includes the LF terminator. Match droidpc-window's Linux FIFO limit.
+    static final int MAX_FRAME_BYTES = 4096;
+    private static final String TEXT_PREFIX = "text-raw ";
+    private static final int WAIT_FOR_FINISH = 2;
     private static Object manager;
     private static Method inject;
 
@@ -19,9 +28,32 @@ public final class DroidpcInput {
         return parsed;
     }
 
+    static String readFrame(InputStream reader, byte[] body) throws IOException {
+        int count = 0;
+        boolean valid = true;
+        for (int next; (next = reader.read()) != -1;) {
+            if (next == '\n') {
+                if (!valid || count == 0) throw new IllegalArgumentException("invalid input frame");
+                return new String(body, 0, count, StandardCharsets.US_ASCII);
+            }
+            // Drain a rejected frame through LF without storing its remainder.
+            if (next < 0x20 || next > 0x7e || count == body.length) valid = false;
+            if (valid) body[count++] = (byte) next;
+        }
+        if (count != 0 || !valid) throw new IllegalArgumentException("unterminated input frame");
+        return null;
+    }
+
     static String[] command(String line) {
-        if (line.length() > 1024) throw new IllegalArgumentException("input line too long");
-        String[] args = line.trim().split("\\s+");
+        if (line.isEmpty() || line.length() >= MAX_FRAME_BYTES
+                || !line.chars().allMatch(ch -> ch >= 0x20 && ch <= 0x7e))
+            throw new IllegalArgumentException("invalid input line");
+        if (line.startsWith(TEXT_PREFIX)) {
+            String text = line.substring(TEXT_PREFIX.length());
+            if (text.isEmpty()) throw new IllegalArgumentException("missing text payload");
+            return new String[]{"text-raw", text};
+        }
+        String[] args = line.trim().split(" +");
         switch (args[0]) {
             case "scroll":
                 if (args.length != 5) throw new IllegalArgumentException();
@@ -41,7 +73,7 @@ public final class DroidpcInput {
                 if (args.length != 2 || !args[1].matches("[0-9]{1,3}"))
                     throw new IllegalArgumentException();
                 break;
-            case "text":
+            case "text": // Retain the old viewer's Android input shell encoding.
                 if (args.length != 2 || !args[1].matches("[\\x21-\\x7e]+"))
                     throw new IllegalArgumentException();
                 break;
@@ -50,12 +82,31 @@ public final class DroidpcInput {
         return args;
     }
 
-    private static void scroll(String[] args) throws Exception {
+    private static void connectInputManager() throws Exception {
         if (manager == null) {
             Class<?> type = Class.forName("android.hardware.input.InputManager");
-            manager = type.getMethod("getInstance").invoke(null);
             inject = type.getMethod("injectInputEvent", InputEvent.class, int.class);
+            manager = type.getMethod("getInstance").invoke(null);
         }
+    }
+
+    private static void text(String text) throws Exception {
+        // Use Android's own virtual keyboard mapping, without the shell's
+        // %s -> space transform, so leading/trailing spaces and %s stay literal.
+        KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                .getEvents(text.toCharArray());
+        if (events == null) throw new IllegalArgumentException("cannot map text to guest keys");
+        connectInputManager();
+        boolean accepted = true;
+        for (KeyEvent event : events) {
+            event.setSource(InputDevice.SOURCE_KEYBOARD);
+            accepted &= Boolean.TRUE.equals(inject.invoke(manager, event, WAIT_FOR_FINISH));
+        }
+        if (!accepted) throw new IllegalStateException("Android rejected a text key event");
+    }
+
+    private static void scroll(String[] args) throws Exception {
+        connectInputManager();
         MotionEvent.PointerProperties properties = new MotionEvent.PointerProperties();
         properties.id = 0;
         properties.toolType = MotionEvent.TOOL_TYPE_MOUSE;
@@ -80,18 +131,30 @@ public final class DroidpcInput {
     }
 
     public static void main(String[] ignored) throws Exception {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-        for (String line; (line = reader.readLine()) != null;) {
+        BufferedInputStream reader = new BufferedInputStream(System.in);
+        byte[] body = new byte[MAX_FRAME_BYTES - 1];
+        for (;;) {
+            String line;
+            try {
+                line = readFrame(reader, body);
+            } catch (IllegalArgumentException error) {
+                System.err.println("Android input: " + error);
+                continue;
+            }
+            if (line == null) break;
             try {
                 String[] args = command(line);
                 if (args[0].equals("scroll")) {
                     scroll(args);
+                } else if (args[0].equals("text-raw")) {
+                    text(args[1]);
                 } else {
                     String[] argv = new String[args.length + 1];
                     argv[0] = "/system/bin/input";
                     System.arraycopy(args, 0, argv, 1, args.length);
                     if (argv[1].equals("key")) argv[1] = "keyevent";
-                    Process process = new ProcessBuilder(Arrays.asList(argv)).inheritIO().start();
+                    Process process = new ProcessBuilder(Arrays.asList(argv)).inheritIO()
+                            .redirectInput(new File("/dev/null")).start();
                     if (process.waitFor() != 0) System.err.println("Android input command failed");
                 }
             } catch (Exception error) {
