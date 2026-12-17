@@ -21,6 +21,12 @@ pub fn run() -> ExitCode {
     {
         use std::{os::unix::process::CommandExt, process::Command};
         let cgroup_v2 = env::var("DROIDPC_CGROUP_V2").as_deref() == Ok("1");
+
+        let image_env = [
+            "DROIDPC_IMAGES_DIR",
+            "DROIDPC_IMAGE_MANIFEST",
+            "DROIDPC_IMAGE_MANIFEST_SHA256",
+        ];
         let mut command = Command::new("sudo");
         command.args([
             "env",
@@ -46,6 +52,14 @@ pub fn run() -> ExitCode {
                 "DROIDPC_GRALLOC={}",
                 env::var("DROIDPC_GRALLOC").unwrap_or_else(|_| "gbm".into())
             ));
+        for key in image_env {
+            if let Some(value) = env::var_os(key) {
+                let mut assignment = std::ffi::OsString::from(key);
+                assignment.push("=");
+                assignment.push(value);
+                command.arg(assignment);
+            }
+        }
         if cgroup_v2 {
             command.args([
                 "DROIDPC_PROBE_CGROUP_V2=1",
@@ -63,6 +77,11 @@ pub fn run() -> ExitCode {
                 "--setenv=DROIDPC_PROBE_NETWORK",
                 "--setenv=DROIDPC_GRALLOC",
             ]);
+            for key in image_env {
+                if env::var_os(key).is_some() {
+                    command.arg(format!("--setenv={key}"));
+                }
+            }
             command
                 .arg(format!(
                     "--setenv=WAYLAND_DISPLAY={}",

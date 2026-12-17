@@ -65,8 +65,18 @@ if [ "${DROIDPC_PRIVATE_MOUNT_NS:-0}" != 1 ]; then
 fi
 
 root=$(pwd -P)
-system=$(realpath "$root/os_images/selected/system.img")
-vendor=$(realpath "$root/os_images/selected/vendor.img")
+image_source=${DROIDPC_IMAGES_DIR:-$root/os_images/verified-20260927}
+image_manifest=${DROIDPC_IMAGE_MANIFEST:-}
+manifest_sha=${DROIDPC_IMAGE_MANIFEST_SHA256:-}
+if [ -n "$image_manifest" ] || [ -n "$manifest_sha" ]; then
+    case "$manifest_sha" in
+        *[!0-9a-f]*) echo "Expected lowercase manifest SHA-256" >&2; exit 1 ;;
+    esac
+    if [ -z "$image_manifest" ] || [ "${#manifest_sha}" -ne 64 ]; then
+        echo "Custom images require a manifest and its separately trusted SHA-256" >&2
+        exit 1
+    fi
+fi
 render_node=
 drm_card_name=
 camera_nodes=
@@ -170,7 +180,13 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         *) echo "Android data path resolves outside the user's home" >&2; exit 1 ;;
     esac
     # Preserve guest app state between foreground window sessions.
-    data_dir=$data_parent/data
+    if [ -n "$image_manifest" ]; then
+        # An image update may change stock APKs/signatures. Never open the
+        # baseline's existing databases with an explicitly selected pair.
+        data_dir=$data_parent/data-image-$manifest_sha
+    else
+        data_dir=$data_parent/data
+    fi
 else
     data_dir=
 fi
@@ -244,6 +260,17 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Parse or mount only a verified snapshot in this private launch directory.
+set -- /usr/bin/python3 -E -s -B "$root/android/verify/snapshot_image_pair.py" \
+    --source "$image_source" --destination "$tmp/image-pair"
+if [ -n "$image_manifest" ]; then
+    set -- "$@" --manifest "$image_manifest" --manifest-sha256 "$manifest_sha"
+fi
+"$@"
+system=$tmp/image-pair/system.img
+vendor=$tmp/image-pair/vendor.img
+echo "Verified the launch image pair before filesystem inspection."
 
 if [ "${DROIDPC_PROBE_CGROUP_V2:-0}" = 1 ]; then
     membership=${DROIDPC_DELEGATED_CGROUP:-$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)}

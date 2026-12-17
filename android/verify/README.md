@@ -70,6 +70,68 @@ This tool does not install images or change the current launcher.
    [two-app native-window experiment](../../docs/NATIVE_APP_ROADMAP.md) with
    the capture viewer off. A visible captured display does not pass this gate.
 
+## Launch input snapshots
+
+The ext4 inspection command above is not the launcher trust check. Before
+running any filesystem parser or attaching a loop device for launch, the
+manager calls the snapshot helper and uses **only the resulting paths**:
+
+```sh
+python3 android/verify/snapshot_image_pair.py \
+  --source "$original_images" --destination "$private_session/image-pair"
+```
+
+With no other options the helper accepts only DroidPC's recorded raw pins
+for the known 2026-09-27 development pair. It never discovers a manifest next
+to the inputs. For a custom pair, pass both `--manifest "$trusted_manifest"`
+and `--manifest-sha256 "$trusted_manifest_sha256"`. Obtain that expected
+digest independently, for example by recording it on the trusted machine
+that built the images before transferring files. Calculating a new digest
+from untrusted metadata beside downloaded images is not authentication.
+
+Use a new destination under a protected, private session directory owned by
+the manager's effective UID. The helper checks the path's ancestors and
+refuses links, preexisting destinations, special input files, and incorrect
+hashes or sizes. It copies from open regular-file descriptors, using a CoW
+reflink where available, then checks the complete copied bytes. Otherwise it
+copies a bounded number of bytes and preserves all-zero chunks as holes.
+The process sees only bounded buffers, but the fallback filesystem must have
+space for the images. The output has two owner-read-only files in a private
+directory; the lifecycle owner removes the snapshot after its last use.
+
+The helper itself does not need privilege, mount anything, parse ext4, or
+run guest code. The privileged manager creates its own protected snapshot;
+a verification result for a user-writable source path cannot be reused as
+authority to mount that path. This assumes the manager's UID and the host
+administrator are trusted, and does not establish Android bootability.
+
+### Use a trusted custom pair in the development launcher
+
+The normal launcher automatically snapshots the recorded raw baseline files
+at `os_images/verified-20260927`. It does not trust the legacy `selected`
+symlinks. Custom image inputs must contain raw regular `system.img` and
+`vendor.img` files and be supplied explicitly.
+
+Record the digest of `image-pair.json` on the trusted builder **before**
+transferring it. On the desktop, run from your trusted DroidPC checkout
+with the normal CLI and viewer built. Substitute the actual paths and
+the independently recorded digest:
+
+```sh
+DROIDPC_IMAGES_DIR=/path/to/candidate \
+DROIDPC_IMAGE_MANIFEST=/path/to/trusted/image-pair.json \
+DROIDPC_IMAGE_MANIFEST_SHA256=your_independently_recorded_digest \
+./target/release/droidpc-cli launch
+```
+
+The current checked-out scripts are run with sudo: this is a development
+probe, not an enforcing application sandbox. For a custom image pair, the
+normal viewer persists data in an image-digest-specific directory next
+to the baseline `data` directory. It does not mount or migrate the
+baseline's `/data`. A snapshot uses temporary disk space until the probe's
+cleanup. No supplied digest authorizes an image from an untrusted source.
+
+
 ## Tests
 
 ```sh
