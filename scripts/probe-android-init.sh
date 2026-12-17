@@ -20,6 +20,23 @@ case "${DROIDPC_PROBE_CGROUP_V2:-0}" in
     *) echo "DROIDPC_PROBE_CGROUP_V2 must be 0 or 1" >&2; exit 1 ;;
 esac
 
+# Native presentation uses the same GPU and Wayland setup, not a viewer.
+native_probe=${DROIDPC_NATIVE_PROBE:-0}
+mirror_enabled=${DROIDPC_PROBE_WINDOW:-0}
+network_default=$mirror_enabled
+case "$native_probe" in
+    0) ;;
+    1)
+        if [ "$mirror_enabled" != 1 ] || [ -z "${WAYLAND_DISPLAY:-}" ]; then
+            echo "Native probe requires graphics and a selected Wayland display" >&2
+            exit 1
+        fi
+        mirror_enabled=0
+        network_default=0
+        ;;
+    *) echo "DROIDPC_NATIVE_PROBE must be 0 or 1" >&2; exit 1 ;;
+esac
+
 window_backend=${DROIDPC_WINDOW_BACKEND:-rust}
 case "$window_backend" in
     rust|screenshots) ;;
@@ -37,7 +54,7 @@ case "$gralloc_backend" in
     *) echo "DROIDPC_GRALLOC must be minigbm_gbm_mesa or gbm" >&2; exit 1 ;;
 esac
 
-network_enabled=${DROIDPC_PROBE_NETWORK:-${DROIDPC_PROBE_WINDOW:-0}}
+network_enabled=${DROIDPC_PROBE_NETWORK:-$network_default}
 case "$network_enabled" in
     0|1) ;;
     *) echo "DROIDPC_PROBE_NETWORK must be 0 or 1" >&2; exit 1 ;;
@@ -68,6 +85,10 @@ root=$(pwd -P)
 image_source=${DROIDPC_IMAGES_DIR:-$root/os_images/verified-20260927}
 image_manifest=${DROIDPC_IMAGE_MANIFEST:-}
 manifest_sha=${DROIDPC_IMAGE_MANIFEST_SHA256:-}
+if [ "$native_probe" = 1 ] && [ -n "$image_manifest$manifest_sha" ]; then
+    echo "Native probe requires the built-in verified image pair" >&2
+    exit 1
+fi
 if [ -n "$image_manifest" ] || [ -n "$manifest_sha" ]; then
     case "$manifest_sha" in
         *[!0-9a-f]*) echo "Expected lowercase manifest SHA-256" >&2; exit 1 ;;
@@ -116,7 +137,7 @@ case "$wayland_display" in
         runtime_dir=/run/user/$(id -u "$SUDO_USER")
         if [ -S "$runtime_dir/$wayland_display" ]; then
             wayland_socket=$runtime_dir/$wayland_display
-        else
+        elif [ "$native_probe" = 0 ]; then
             for candidate in "$runtime_dir"/wayland-*; do
                 if [ -S "$candidate" ]; then
                     wayland_socket=$candidate
@@ -146,7 +167,7 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         || [ "$root/scripts/native/$compat_source.h" -nt "$root/target/gbm-compat/lib/$compat_library" ]; then
         runuser -u "$SUDO_USER" -- "$root/scripts/build-gbm-compat.sh"
     fi
-    if [ "$window_backend" = rust ]; then
+    if [ "$mirror_enabled" = 1 ] && [ "$window_backend" = rust ]; then
         if [ ! -f "$root/target/droidpc-input.jar" ] || [ "$root/scripts/android/DroidpcInput.java" -nt "$root/target/droidpc-input.jar" ]; then
             runuser -u "$SUDO_USER" -- "$root/scripts/build-android-input.sh"
         fi
@@ -154,7 +175,7 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
             echo "Build the Rust window first: cargo build --release -p droidpc-window" >&2
             exit 1
         fi
-    else
+    elif [ "$mirror_enabled" = 1 ]; then
         /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk, GdkPixbuf' || {
             echo "Screenshot mode requires Python GTK 3 bindings" >&2
             exit 1
@@ -164,6 +185,8 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         echo "Window mode requires runuser" >&2
         exit 1
     }
+fi
+if [ "$mirror_enabled" = 1 ]; then
     command -v setsid >/dev/null || {
         echo "Window mode requires setsid" >&2
         exit 1
@@ -195,7 +218,9 @@ cgroup_root=
 cgroup_manager=
 cgroup_guest=
 cgroup_active=0
-if [ -z "$data_dir" ]; then
+if [ "$native_probe" = 1 ]; then
+    data_dir=$tmp/native-data
+elif [ -z "$data_dir" ]; then
     data_dir=$tmp/data
 fi
 
@@ -374,7 +399,7 @@ if [ -n "$wayland_socket" ]; then
     touch "$tmp/run/$guest_runtime_path/$wayland_display"
     chmod 0755 "$tmp/run" "$tmp/run/user" "$tmp/run/$guest_runtime_path"
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     if [ ! -d "$data_dir" ]; then
         runuser -u "$SUDO_USER" -- mkdir -p "$data_dir"
     fi
@@ -390,7 +415,7 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
 else
     mkdir -p "$data_dir"
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     attempt=0
     while [ "$attempt" -lt 1000 ]; do
         stream_fifo=$guest_runtime_dir/droidpc-screen-$$-$attempt.pipe
@@ -456,17 +481,19 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     mkdir "$tmp/camera"
     # The host /tmp may be nodev; device bind mounts retain source restrictions.
     mount -t tmpfs -o mode=0755,nosuid,noexec,dev tmpfs "$tmp/camera"
-    for camera_node in /dev/video[0-9]* /dev/media[0-9]*; do
-        [ -c "$camera_node" ] || continue
-        camera_name=${camera_node##*/}
-        camera_numbers=$(stat -c '%t:%T' "$camera_node")
-        camera_major=$((0x${camera_numbers%:*}))
-        camera_minor=$((0x${camera_numbers#*:}))
-        mknod "$tmp/camera/$camera_name" c "$camera_major" "$camera_minor"
-        chown 0:1006 "$tmp/camera/$camera_name"
-        chmod 0660 "$tmp/camera/$camera_name"
-        camera_nodes="$camera_nodes $camera_name"
-    done
+    if [ "$mirror_enabled" = 1 ]; then
+        for camera_node in /dev/video[0-9]* /dev/media[0-9]*; do
+            [ -c "$camera_node" ] || continue
+            camera_name=${camera_node##*/}
+            camera_numbers=$(stat -c '%t:%T' "$camera_node")
+            camera_major=$((0x${camera_numbers%:*}))
+            camera_minor=$((0x${camera_numbers#*:}))
+            mknod "$tmp/camera/$camera_name" c "$camera_major" "$camera_minor"
+            chown 0:1006 "$tmp/camera/$camera_name"
+            chmod 0660 "$tmp/camera/$camera_name"
+            camera_nodes="$camera_nodes $camera_name"
+        done
+    fi
     # FUSE is a kernel interface; the guest needs the device node, not a host mount.
     mknod "$tmp/camera/fuse" c 10 229
     chown 0:0 "$tmp/camera/fuse"
@@ -647,7 +674,9 @@ if [ "$(getprop sys.boot_completed)" = 1 ]; then
     else
         echo 'FRAMEWORK_READINESS_NOT_CONFIRMED' >> "$report"
     fi
-    if /system/bin/screencap -p /tmp/droidpc-run/droidpc-screenshot.png; then
+    if [ "${1:-capture}" = no-capture ]; then
+        echo 'SCREEN_CAPTURE_SKIPPED_NATIVE_PROBE' >> "$report"
+    elif /system/bin/screencap -p /tmp/droidpc-run/droidpc-screenshot.png; then
         echo 'SCREEN_CAPTURE_OK' >> "$report"
     else
         echo 'SCREEN_CAPTURE_FAILED' >> "$report"
@@ -656,7 +685,7 @@ else
     echo 'SCREEN_CAPTURE_SKIPPED_BOOT_INCOMPLETE' >> "$report"
 fi
 SH
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     if [ "$window_backend" = rust ]; then
         cat > "$tmp/stream-screen.sh" <<'SH'
 #!/system/bin/sh
@@ -732,6 +761,19 @@ fi
     > "$tmp/vendor-property-info"
 vendor_namespace=$(sed -n '1p' "$tmp/vendor-property-info")
 vendor_property_path=$(sed -n '2p' "$tmp/vendor-property-info")
+final_state_arg=
+if [ "$native_probe" = 1 ]; then
+    if [ "$vendor_namespace" != waydroid ] ||
+        [ "$vendor_property_path" != /vendor/waydroid.prop ]; then
+        echo "Native probe needs the Waydroid vendor boot property path" >&2
+        exit 1
+    fi
+    # The pinned guest imports this file at boot. The native profile never
+    # inherits persistent Android properties from an earlier session.
+    printf '%s\n' 'persist.waydroid.multi_windows=true' \
+        >> "$tmp/vendor-properties.prop"
+    final_state_arg=' no-capture'
+fi
 
 printf '%s\n' \
     'on early-init' \
@@ -763,7 +805,7 @@ printf '%s\n' \
     '    exec - 10108 10108 -- /system/bin/sh /tmp/droidpc-read-drm.sh /tmp/droidpc-run/droidpc-drm-systemui-access' \
     '    task_profiles HighPerformance' \
     "    exec -- /system/bin/sh /tmp/droidpc-read-profile.sh $vendor_namespace" \
-    '    exec_background -- /system/bin/sh /tmp/droidpc-read-final-state.sh' \
+    "    exec_background -- /system/bin/sh /tmp/droidpc-read-final-state.sh$final_state_arg" \
     'on property:init.svc.logd=running' \
     '    exec_background -- /system/bin/sh /tmp/droidpc-capture-logcat.sh' \
     '    exec_background -- /system/bin/sh /tmp/droidpc-capture-devices.sh' \
@@ -774,7 +816,7 @@ printf '%s\n' \
     'on property:sys.boot_completed=1' \
     '    write /tmp/droidpc-run/droidpc-boot-completed PASS' \
     > "$tmp/probe.rc"
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     cat >> "$tmp/probe.rc" <<'RC'
 on property:sys.boot_completed=1
     exec_background -- /system/bin/sh /tmp/droidpc-read-input.sh
@@ -873,8 +915,11 @@ if [ -n "$wayland_socket" ]; then
         --bind "$tmp/run" /run \
         --ro-bind "$wayland_socket" "$guest_runtime_dir/$wayland_display" \
         --setenv WAYLAND_DISPLAY "$wayland_display"
+    if [ "$native_probe" = 1 ]; then
+        set -- "$@" --setenv XDG_RUNTIME_DIR "$guest_runtime_dir"
+    fi
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     set -- "$@" --ro-bind "$tmp/stream-screen.sh" \
         /tmp/droidpc-stream-screen.sh \
         --ro-bind "$tmp/read-input.sh" /tmp/droidpc-read-input.sh \
@@ -939,10 +984,10 @@ fi
 if [ "$network_enabled" = 1 ]; then
     set -- "$@" --ro-bind "$root/scripts/android-network-setup.sh" /tmp/droidpc-network-setup.sh
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ] && [ "$window_backend" = rust ]; then
+if [ "$mirror_enabled" = 1 ] && [ "$window_backend" = rust ]; then
     set -- "$@" --ro-bind "$root/target/droidpc-input.jar" /tmp/droidpc-input.jar
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     set -- "$@" \
         --bind "$stream_fifo" /data/droidpc-screen.pipe \
         --bind "$input_fifo" /data/droidpc-input.pipe
@@ -967,7 +1012,7 @@ fi
 if [ "${DROIDPC_PROBE_SELINUX_DOMAIN:-0}" = 1 ]; then
     set -- /usr/bin/runcon -t droidpc_probe_t -- "$@"
 fi
-if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
+if [ "$mirror_enabled" = 1 ]; then
     if [ "$window_backend" = rust ]; then
         setsid runuser -u "$SUDO_USER" -- env \
             XDG_RUNTIME_DIR="$guest_runtime_dir" WAYLAND_DISPLAY="$wayland_display" \
@@ -1008,6 +1053,11 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     fi
     echo "Android window active; click to tap, drag to swipe, use keyboard navigation."
     echo "Guest data is stored at $data_dir."
+elif [ "$native_probe" = 1 ]; then
+    echo "NATIVE_WINDOW_PROBE=1"
+    echo "Starting with fresh disposable data; capture and viewer disabled."
+fi
+if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     echo "Press Ctrl-C here to stop the guest."
     if [ -n "$cgroup_manager" ]; then
         set -- /bin/sh "$tmp/enter-cgroup.sh" "$@"
@@ -1075,23 +1125,27 @@ if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
         fi
         echo "Guest Ethernet link started; network log: $tmp/network.log"
     fi
-    (
-        while kill -0 "$guest_pid" 2>/dev/null; do
-            if ! kill -0 "$viewer_pid" 2>/dev/null; then
-                echo "Android display process exited; stopping the guest." >&2
-                tail -n 80 "$tmp/window.log" >&2
-                kill -TERM "$guest_pid" 2>/dev/null || true
-                break
-            fi
-            sleep 1
-        done
-    ) &
-    monitor_pid=$!
+    if [ -n "$viewer_pid" ]; then
+        (
+            while kill -0 "$guest_pid" 2>/dev/null; do
+                if ! kill -0 "$viewer_pid" 2>/dev/null; then
+                    echo "Android display process exited; stopping the guest." >&2
+                    tail -n 80 "$tmp/window.log" >&2
+                    kill -TERM "$guest_pid" 2>/dev/null || true
+                    break
+                fi
+                sleep 1
+            done
+        ) &
+        monitor_pid=$!
+    fi
     wait "$guest_pid" || status=$?
     guest_pid=
-    kill -TERM "$monitor_pid" 2>/dev/null || true
-    wait "$monitor_pid" 2>/dev/null || true
-    monitor_pid=
+    if [ -n "$monitor_pid" ]; then
+        kill -TERM "$monitor_pid" 2>/dev/null || true
+        wait "$monitor_pid" 2>/dev/null || true
+        monitor_pid=
+    fi
 else
     if [ -n "$cgroup_manager" ]; then
         set -- /bin/sh "$tmp/enter-cgroup.sh" "$@"
@@ -1233,7 +1287,9 @@ if [ -f "$report_dir/droidpc-final-state" ]; then
 else
     echo "GUEST_FINAL_STATE_UNAVAILABLE"
 fi
-if [ -s "$report_dir/droidpc-screenshot.png" ]; then
+if [ "$native_probe" = 1 ]; then
+    echo "ANDROID_SCREENSHOT_SKIPPED_NATIVE_PROBE"
+elif [ -s "$report_dir/droidpc-screenshot.png" ]; then
     screenshot=$(mktemp --suffix=.png /tmp/droidpc-screen.XXXXXX)
     cp "$report_dir/droidpc-screenshot.png" "$screenshot"
     chown "$SUDO_USER" "$screenshot"

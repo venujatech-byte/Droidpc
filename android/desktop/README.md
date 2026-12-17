@@ -23,6 +23,60 @@ per-app window path. See the [roadmap](../../docs/NATIVE_APP_ROADMAP.md) and
   call. If resizing only stretches pixels or changes both apps, record the
   failing link before proposing a new per-task bounds hook.
 
+## Start the native-only probe
+
+From the repository root on the existing trusted Linux Wayland development
+host, use the same pinned LineageOS system/vendor pair as the capture baseline.
+Close any existing Droidpc probe first. Build just the controller:
+
+```sh
+cargo build --release -p droidpc-cli
+./target/release/droidpc-cli launch --native-probe
+```
+
+The flag requires the current session's `WAYLAND_DISPLAY` and verified stock
+image hashes. It uses the existing temporary development policy, DRM and
+Wayland socket. Do not use this probe for third-party APKs. It creates a fresh
+disposable guest `/data`, does not reuse the mirror profile, and drops its data
+on normal teardown. Networking defaults to off. If deliberately testing
+Jelly's download survival, set `DROIDPC_PROBE_NETWORK=1` before the same launch
+to use the existing private guest network, which adds no inbound port forwards.
+
+Keep the launch terminal open. It prints `NATIVE_WINDOW_PROBE=1`. No Rust/GTK
+viewer, screen or input pipe, or IME-disabling helper is set up. Closing a
+desktop window must not terminate the guest. Stop the guest from the launch
+terminal with Ctrl+C; a guest boot or process failure can still exit the probe.
+
+Use a shell in this **specific running guest** via the existing reviewed
+Droidpc namespace diagnostics; no ADB listener is needed. Verify
+`getprop sys.boot_completed` returns `1`,
+`getprop persist.waydroid.multi_windows` returns `true`, and
+`getprop init.svc.droidpc-screen` is unset. Record live guest task and HWC
+status with the snapshot below. If the multi-window property is not loaded,
+stop and record that as a failed prerequisite.
+
+Launch the two bundled apps in the same guest. The package-valued
+`waydroid.active_apps` selects app mode instead of the full Android desktop;
+`5` is the guest's freeform windowing mode in Android 13.
+
+```sh
+setprop waydroid.active_apps com.android.settings
+cmd activity start-activity -W --windowingMode 5 \
+    -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n com.android.settings/.Settings
+setprop waydroid.active_apps org.lineageos.jelly
+cmd activity start-activity -W --windowingMode 5 \
+    -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+    -n org.lineageos.jelly/.MainActivity
+cmd activity stack list
+```
+
+If the task list has both apps but the compositor does not show two mapped
+toplevels, record the two task IDs, service states and compositor observation;
+do not treat the command's return status as a windowing success. Follow the
+checklist below before changing the guest composer or promising native
+window behavior.
+
 ## Read-only guest snapshot
 
 On the approved disposable development profile, run this from a shell you
@@ -51,7 +105,7 @@ Use bundled apps: Settings (`com.android.settings`) and Jelly
 
 | Check | What to record |
 | --- | --- |
-| Native run, not the mirror | Verify the guest actually loaded its multi-window setting and the intended native Wayland path is active. Turn off the Rust viewer, `screenrecord` and `screencap` for this run; keep the existing continuous capture baseline separate. |
+| Native run, not the mirror | Verify the guest actually loaded its multi-window setting and the intended native Wayland path is active. Verify the Rust viewer, `screenrecord` and `screencap` are absent; keep the existing continuous capture baseline separate. |
 | Two task surfaces | Open both apps in the same guest. Correlate their distinct Android task IDs with two concurrent `xdg_toplevel` identities using guest composer and compositor/client observations. Record the Wayland connection as well as object ID, since object IDs are connection-local and can be reused. Two screenshots or a Wayland globals listing cannot establish the mapping. |
 | Independent resize and pixels | Move, overlap and resize each app. Record before/after Android task bounds and visible layout reflow, not just the host window size. The other app must not change size or leak pixels. Try a dialog or popup. If current guest bounds cannot be inspected, leave this check unverified. |
 | Focus and input | Switch between windows using the desktop task switcher. Type into Settings search and into Jelly's address field. Click or scroll in each. Verify delivery only to the focused task and release held inputs on focus loss. |

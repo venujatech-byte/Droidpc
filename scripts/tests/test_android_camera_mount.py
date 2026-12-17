@@ -25,13 +25,22 @@ class CameraMountTests(unittest.TestCase):
                 command.write_text('#!/bin/sh\n' + script + '\n')
                 command.chmod(0o700)
             log = root / 'events'
-            subprocess.run(['sh', '-eu', '-c', helper], env=os.environ | {
+            env = os.environ | {
                 'tmp': directory, 'DROIDPC_PROBE_WINDOW': '1', 'camera_nodes': '',
                 'PATH': str(commands) + os.pathsep + os.environ['PATH'], 'CHECK_LOG': str(log),
-            }, check=True)
+            }
+            subprocess.run(['sh', '-eu', '-c', helper],
+                           env=env | {'mirror_enabled': '1'}, check=True)
             events = log.read_text().splitlines()
             self.assertTrue(events[0].startswith('mount -t tmpfs -o mode=0755,nosuid,noexec,dev '))
             self.assertTrue(events[1].startswith('mknod '))
             self.assertIn('chown 0:1006 ', events[2])
             self.assertEqual((root / 'camera/null').stat().st_mode & 0o777, 0o660)
+            native = root / 'native'
+            native.mkdir()
+            subprocess.run(['sh', '-eu', '-c', helper],
+                           env=env | {'tmp': str(native), 'mirror_enabled': '0'},
+                           check=True)
+            self.assertFalse((native / 'camera/null').exists())
+            self.assertTrue((native / 'camera/fuse').exists())
         self.assertIn('umount "$tmp/camera" 2>/dev/null || true', source)

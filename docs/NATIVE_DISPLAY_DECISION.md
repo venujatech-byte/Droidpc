@@ -2,7 +2,7 @@
 
 **Decision:** keep LineageOS. The existing x86_64 LineageOS 20 boot is a
 baseline, not a solution to multiple windows. Stock Waydroid's separate
-windows did not work in Athula's test. The initial DroidPC image kit changes
+windows did not work in the prior desktop test. The initial DroidPC image kit changes
 identity, update packages and provenance, not how tasks become windows.
 Do not spend a full Android compile just to test this behavior.
 

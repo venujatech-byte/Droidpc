@@ -22,13 +22,19 @@ fn image_directory(
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() == 1 && args[0] == "launch" {
-        return launch::run();
+    match args.as_slice() {
+        [cmd] if cmd == "launch" => return launch::run(false),
+        [cmd, flag] if cmd == "launch" && flag == "--native-probe" => {
+            return launch::run(true);
+        }
+        _ => {}
     }
     match image_directory(env::args_os().skip(1)) {
         Some(images) => doctor::run(&images),
         None => {
-            eprintln!("Usage: droidpc-cli doctor [--images DIR] | launch");
+            eprintln!(
+                "Usage: droidpc-cli doctor [--images DIR] | launch [--native-probe]"
+            );
             ExitCode::from(2)
         }
     }

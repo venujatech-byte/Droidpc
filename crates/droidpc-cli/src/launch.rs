@@ -1,6 +1,6 @@
 use std::{env, path::Path, process::ExitCode};
 
-pub fn run() -> ExitCode {
+pub fn run(native_probe: bool) -> ExitCode {
     let root = match env::current_dir() {
         Ok(root) => root,
         Err(error) => {
@@ -9,8 +9,13 @@ pub fn run() -> ExitCode {
         }
     };
     let script = root.join("scripts/probe-android-init-selinux.sh");
-    if !script.is_file()
-        || !Path::new("target/release/droidpc-window").is_file()
+    if native_probe && !script.is_file() {
+        eprintln!("Run the native probe from the Droidpc repository root.");
+        return ExitCode::FAILURE;
+    }
+    if !native_probe
+        && (!script.is_file()
+            || !Path::new("target/release/droidpc-window").is_file())
     {
         eprintln!(
             "Run from the repository root after: cargo build --release -p droidpc-cli -p droidpc-window"
@@ -27,12 +32,33 @@ pub fn run() -> ExitCode {
             "DROIDPC_IMAGE_MANIFEST",
             "DROIDPC_IMAGE_MANIFEST_SHA256",
         ];
+        if native_probe
+            && image_env[1..].iter().any(|key| {
+                env::var_os(key).is_some_and(|value| !value.is_empty())
+            })
+        {
+            eprintln!("Native probe requires the built-in verified image pair.");
+            return ExitCode::FAILURE;
+        }
         let mut command = Command::new("sudo");
         command.args([
             "env",
             "DROIDPC_PROBE_HOST_CAPS=1",
             "DROIDPC_PROBE_WINDOW=1",
         ]);
+        command.arg(format!("DROIDPC_NATIVE_PROBE={}", u8::from(native_probe)));
+        if native_probe {
+            let Some(display) = env::var_os("WAYLAND_DISPLAY")
+                .filter(|value| !value.is_empty())
+            else {
+                eprintln!("Run the native probe from a Wayland session.");
+                return ExitCode::FAILURE;
+            };
+            let mut assignment = std::ffi::OsString::from("WAYLAND_DISPLAY=");
+            assignment.push(display);
+            command.arg(assignment);
+        }
+        let network_default = if native_probe { "0" } else { "1" };
         command
             .arg(format!(
                 "DROIDPC_WINDOW_FPS={}",
@@ -46,7 +72,7 @@ pub fn run() -> ExitCode {
             .arg(format!(
                 "DROIDPC_PROBE_NETWORK={}",
                 env::var("DROIDPC_PROBE_NETWORK")
-                    .unwrap_or_else(|_| "1".into())
+                    .unwrap_or_else(|_| network_default.into())
             ))
             .arg(format!(
                 "DROIDPC_GRALLOC={}",
@@ -82,14 +108,19 @@ pub fn run() -> ExitCode {
                     command.arg(format!("--setenv={key}"));
                 }
             }
-            command
-                .arg(format!(
+            if native_probe {
+                command.args([
+                    "--setenv=DROIDPC_NATIVE_PROBE",
+                    "--setenv=WAYLAND_DISPLAY",
+                ]);
+            } else {
+                command.arg(format!(
                     "--setenv=WAYLAND_DISPLAY={}",
                     env::var("WAYLAND_DISPLAY")
                         .unwrap_or_else(|_| "wayland-0".into())
-                ))
-                .arg("--")
-                .arg(&script);
+                ));
+            }
+            command.arg("--").arg(&script);
         } else {
             command.arg(script);
         }
