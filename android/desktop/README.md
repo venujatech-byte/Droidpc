@@ -47,13 +47,30 @@ viewer, screen or input pipe, or IME-disabling helper is set up. Closing a
 desktop window must not terminate the guest. Stop the guest from the launch
 terminal with Ctrl+C; a guest boot or process failure can still exit the probe.
 
-Use a shell in this **specific running guest** via the existing reviewed
-Droidpc namespace diagnostics; no ADB listener is needed. Verify
-`getprop sys.boot_completed` returns `1`,
-`getprop persist.waydroid.multi_windows` returns `true`, and
-`getprop init.svc.droidpc-screen` is unset. Record live guest task and HWC
-status with the snapshot below. If the multi-window property is not loaded,
-stop and record that as a failed prerequisite.
+From a second host terminal, run the fixed, read-only diagnostic:
+
+```bash
+sudo ./scripts/diagnose-android-graphics.sh --native
+```
+
+Wait for `sys.boot_completed=1`, `persist.waydroid.multi_windows=true`,
+the native capture-skip marker, and a matched guest identity recheck.
+Keep only one probe running. Do not reuse a PID from a previous boot.
+See [the diagnostic guide](../../docs/NATIVE-DIAGNOSTIC.md) for its limits.
+
+To launch the test apps, enter only that **same live** development guest
+from the trusted SELinux host. This does not start or expose ADB:
+
+```bash
+read -r -p 'DROIDPC_GUEST_HOST_PID from the snapshot: ' pid
+case "$pid" in
+  ''|*[!0-9]*) printf '%s\n' 'Expected the exact numeric guest PID.' >&2 ;;
+  *) sudo runcon -t droidpc_probe_t -- nsenter --target "$pid" \
+       --mount --pid --net --root --wdns=/ -- /system/bin/sh ;;
+esac
+```
+
+The following commands run **inside** the guest shell, not on Linux.
 
 Launch the two bundled apps in the same guest. The package-valued
 `waydroid.active_apps` selects app mode instead of the full Android desktop;

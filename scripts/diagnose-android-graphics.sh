@@ -6,16 +6,44 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+if [ "$#" -gt 1 ]; then
+    echo 'Expected at most one diagnostic mode' >&2
+    exit 2
+fi
 mode=${1:-graphics}
 case "$mode" in
-    graphics|--devices|--storage|--verify|--verify-preview|--verify-video|--camera-access|--camera-errors|--camera-crash|--graphics-config|--cgroup) ;;
+    graphics|--devices|--storage|--verify|--verify-preview|--verify-video|\
+    --camera-access|--camera-errors|--camera-crash|--graphics-config|\
+    --cgroup|--native) ;;
     *) echo "Unknown diagnostic mode: $mode" >&2; exit 2 ;;
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 devices=0
 [ "${1:-}" != --devices ] || devices=1
+proc_root=/proc
 found=
-for entry in /proc/[0-9]*/cmdline; do
+native_start=
+
+native_guest_start() {
+    marker=$1/root/tmp/droidpc-read-final-state.sh
+    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+    # Do not join a non-root imitation of the development Android init.
+    uid_pattern='^Uid:[[:space:]]+0[[:space:]]+0[[:space:]]+0[[:space:]]+0'
+    if ! grep -Eq "$uid_pattern"'[[:space:]]*$' "$1/status" 2>/dev/null; then
+        return 1
+    fi
+    line=$(cat "$1/stat" 2>/dev/null) || return 1
+    # Strip PID and the parenthesized comm, which can contain spaces or ')'.
+    fields=${line##*) }
+    [ "$fields" != "$line" ] || return 1
+    start=$(printf '%s\n' "$fields" | awk '{ print $20 }')
+    case "$start" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s\n' "$start"
+}
+
+for entry in "$proc_root"/[0-9]*/cmdline; do
     [ -r "$entry" ] || continue
     command=$(tr '\000' ' ' < "$entry" 2>/dev/null) || continue
     case "$command" in
@@ -25,6 +53,10 @@ for entry in /proc/[0-9]*/cmdline; do
     process=${entry%/cmdline}
     # Identify our guest, without entering another Android runtime.
     [ -f "$process/root/tmp/droidpc-read-final-state.sh" ] || continue
+    if [ "$mode" = --native ]; then
+        candidate_start=$(native_guest_start "$process") || continue
+        native_start=$candidate_start
+    fi
     if [ -n "$found" ]; then
         echo 'Multiple Droidpc guests are running; close older sessions first.' >&2
         exit 1
@@ -32,7 +64,7 @@ for entry in /proc/[0-9]*/cmdline; do
     found=${process##*/}
 done
 if [ -z "$found" ]; then
-    echo 'No running Droidpc guest found. Leave the Android window open and retry.' >&2
+    echo 'No running Droidpc guest found. Keep the session running and retry.' >&2
     exit 1
 fi
 
@@ -44,6 +76,31 @@ else
 fi
 if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
     set -- runcon -t droidpc_probe_t -- "$@"
+fi
+
+if [ "$mode" = --native ]; then
+    collector="$root/android/desktop/read-native-capabilities.sh"
+    if [ ! -r "$collector" ]; then
+        echo 'The repository native capability collector is unavailable' >&2
+        exit 1
+    fi
+    if [ "$(native_guest_start "$proc_root/$found")" != "$native_start" ]; then
+        echo 'Droidpc guest identity changed before diagnostics' >&2
+        exit 1
+    fi
+    printf 'DROIDPC_GUEST_START_TICKS=%s\n' "$native_start"
+    result=0
+    timeout --signal=TERM --kill-after=2s 30s "$@" \
+        /system/bin/sh -s < "$collector" || result=$?
+    if [ "$(native_guest_start "$proc_root/$found")" != "$native_start" ]; then
+        echo 'Droidpc guest identity changed; discard this diagnostic snapshot' >&2
+        exit 1
+    fi
+    echo 'DROIDPC_GUEST_IDENTITY_RECHECK=matched'
+    if [ "$result" -ne 0 ]; then
+        echo "Native guest diagnostic failed or timed out (exit $result)" >&2
+    fi
+    exit "$result"
 fi
 
 if [ "$mode" = --cgroup ]; then
