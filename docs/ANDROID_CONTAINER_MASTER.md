@@ -804,8 +804,8 @@ guest by its `/system/bin/init second_stage` command line and private root.
 
 | Log/report | Location |
 | --- | --- |
-| Android logcat | `~/.local/share/droidpc-probe/data/droidpc-logcat*` |
-| Camera/network service logs | `~/.local/share/droidpc-probe/data/droidpc-devices.log*` |
+| Android logcat | `/tmp/droidpc-run/droidpc-logcat*` inside the active guest |
+| Camera/network service logs | `/tmp/droidpc-run/droidpc-devices.log*` inside the active guest |
 | Frame capture stderr | `~/.local/share/droidpc-probe/data/droidpc-capture.log` |
 | Input helper | `~/.local/share/droidpc-probe/data/droidpc-input.log` |
 | Storage/device check | `~/.local/share/droidpc-probe/data/droidpc-device-check.log` |

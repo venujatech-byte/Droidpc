@@ -367,6 +367,7 @@ SH
 fi
 
 mkdir -p "$tmp/system" "$tmp/vendor" "$tmp/proc-sys/kernel"
+mkdir -m 0755 "$tmp/guest-diagnostics"
 mkdir -p "$tmp/sys/fs/cgroup"
 if [ -n "$wayland_socket" ]; then
     mkdir -p "$tmp/run/$guest_runtime_path"
@@ -498,7 +499,7 @@ if ! grep -q '^service zygote ' "$tmp/zygote.rc"; then
 fi
 cat > "$tmp/capture-devices.sh" <<'SH'
 #!/system/bin/sh
-exec /system/bin/logcat -b all -v threadtime -r 256 -n 1 -f /data/droidpc-devices.log \
+exec /system/bin/logcat -b all -v threadtime -r 256 -n 1 -f /tmp/droidpc-run/droidpc-devices.log \
     'CamPrvdr@2.4-external:V' 'CamPrvdr@2.7-external:V' 'ExtCamDev@3.4:V' \
     'ExtCamDev@3.5:V' 'ExtCamDevSsn@3.4:V' 'ExtCamDevSsn@3.5:V' \
     'HandleImporter:V' 'GRALLOC-GBM:V' 'Gralloc4:V' 'cros_gralloc:V' 'minigbm:V' \
@@ -508,17 +509,17 @@ SH
 cat > "$tmp/capture-logcat.sh" <<'SH'
 #!/system/bin/sh
 exec /system/bin/logcat -b all -v threadtime -r 1024 -n 1 \
-    -f /data/droidpc-logcat
+    -f /tmp/droidpc-run/droidpc-logcat
 SH
 cat > "$tmp/read-cgroup.sh" <<'SH'
 #!/system/bin/sh
-cat /sys/fs/cgroup/cgroup.controllers > /data/droidpc-controllers
-cat /sys/fs/cgroup/cgroup.subtree_control > /data/droidpc-enabled
+cat /sys/fs/cgroup/cgroup.controllers > /tmp/droidpc-run/droidpc-controllers
+cat /sys/fs/cgroup/cgroup.subtree_control > /tmp/droidpc-run/droidpc-enabled
 SH
 cat > "$tmp/read-dev.sh" <<'SH'
 #!/system/bin/sh
-/system/bin/ls -l /dev > /data/droidpc-devices
-/system/bin/ls -lZ /dev/dri > /data/droidpc-dri-devices 2>&1
+/system/bin/ls -l /dev > /tmp/droidpc-run/droidpc-devices
+/system/bin/ls -lZ /dev/dri > /tmp/droidpc-run/droidpc-dri-devices 2>&1
 SH
 cat > "$tmp/read-drm.sh" <<'SH'
 #!/system/bin/sh
@@ -554,30 +555,30 @@ cat > "$tmp/read-binder.sh" <<'SH'
     else
         echo BINDER_LINK_OPEN_FAILED
     fi
-} > /data/droidpc-binder 2>&1
-/system/bin/boringssl_self_test32 > /data/droidpc-boringssl 2>&1
-echo "$?" > /data/droidpc-boringssl-status
+} > /tmp/droidpc-run/droidpc-binder 2>&1
+/system/bin/boringssl_self_test32 > /tmp/droidpc-run/droidpc-boringssl 2>&1
+echo "$?" > /tmp/droidpc-run/droidpc-boringssl-status
 SH
 cat > "$tmp/read-profile.sh" <<'SH'
 #!/system/bin/sh
-cat /proc/1/cgroup > /data/droidpc-profile-cgroup
-getprop ro.bootmode > /data/droidpc-bootmode
-getprop ro.crypto.state > /data/droidpc-crypto-state
-getprop ro.sf.lcd_density > /data/droidpc-lcd-density
-getprop ro.hardware.egl > /data/droidpc-hardware-egl
-getprop ro.hardware.gralloc > /data/droidpc-hardware-gralloc
-getprop ro.hardware.vulkan > /data/droidpc-hardware-vulkan
-getprop sys.use_memfd > /data/droidpc-use-memfd
+cat /proc/1/cgroup > /tmp/droidpc-run/droidpc-profile-cgroup
+getprop ro.bootmode > /tmp/droidpc-run/droidpc-bootmode
+getprop ro.crypto.state > /tmp/droidpc-run/droidpc-crypto-state
+getprop ro.sf.lcd_density > /tmp/droidpc-run/droidpc-lcd-density
+getprop ro.hardware.egl > /tmp/droidpc-run/droidpc-hardware-egl
+getprop ro.hardware.gralloc > /tmp/droidpc-run/droidpc-hardware-gralloc
+getprop ro.hardware.vulkan > /tmp/droidpc-run/droidpc-hardware-vulkan
+getprop sys.use_memfd > /tmp/droidpc-run/droidpc-use-memfd
 vendor_namespace=$1
-getprop "$vendor_namespace.stub_sensors_hal" > /data/droidpc-stub-sensors-hal
-getprop "$vendor_namespace.host.uid" > /data/droidpc-host-uid
-getprop "$vendor_namespace.host.gid" > /data/droidpc-host-gid
-cat /proc/1/uid_map > /data/droidpc-uid-map
-cat /proc/1/gid_map > /data/droidpc-gid-map
+getprop "$vendor_namespace.stub_sensors_hal" > /tmp/droidpc-run/droidpc-stub-sensors-hal
+getprop "$vendor_namespace.host.uid" > /tmp/droidpc-run/droidpc-host-uid
+getprop "$vendor_namespace.host.gid" > /tmp/droidpc-run/droidpc-host-gid
+cat /proc/1/uid_map > /tmp/droidpc-run/droidpc-uid-map
+cat /proc/1/gid_map > /tmp/droidpc-run/droidpc-gid-map
 SH
 cat > "$tmp/read-final-state.sh" <<'SH'
 #!/system/bin/sh
-report=/data/droidpc-final-state
+report=/tmp/droidpc-run/droidpc-final-state
 echo 'BOOT_DIAGNOSTIC_STARTED' > "$report"
 anr_captured=
 capture_state() {
@@ -629,18 +630,24 @@ server_pid=$(pidof system_server || true)
 if [ "$(getprop sys.boot_completed)" != 1 ] && [ -n "$server_pid" ]; then
     if [ -x /system/bin/debuggerd ]; then
         if ! /system/bin/debuggerd -b "$server_pid" \
-            > /data/droidpc-system-server-backtrace 2>&1; then
+            > /tmp/droidpc-run/droidpc-system-server-backtrace 2>&1; then
             echo 'debuggerd backtrace command failed' \
-                >> /data/droidpc-system-server-backtrace
+                >> /tmp/droidpc-run/droidpc-system-server-backtrace
         fi
     else
         echo 'debuggerd is unavailable' \
-            > /data/droidpc-system-server-backtrace
+            > /tmp/droidpc-run/droidpc-system-server-backtrace
     fi
 fi
 capture_state Final
 if [ "$(getprop sys.boot_completed)" = 1 ]; then
-    if /system/bin/screencap -p /data/droidpc-screenshot.png; then
+    if [ "$(/system/bin/service check activity 2>/dev/null)" = 'Service activity: found' ] &&
+       [ "$(/system/bin/service check package 2>/dev/null)" = 'Service package: found' ]; then
+        echo READY > /tmp/droidpc-run/droidpc-framework-ready
+    else
+        echo 'FRAMEWORK_READINESS_NOT_CONFIRMED' >> "$report"
+    fi
+    if /system/bin/screencap -p /tmp/droidpc-run/droidpc-screenshot.png; then
         echo 'SCREEN_CAPTURE_OK' >> "$report"
     else
         echo 'SCREEN_CAPTURE_FAILED' >> "$report"
@@ -728,10 +735,10 @@ vendor_property_path=$(sed -n '2p' "$tmp/vendor-property-info")
 
 printf '%s\n' \
     'on early-init' \
-    '    write /data/droidpc-early-init PASS' \
+    '    write /tmp/droidpc-run/droidpc-early-init PASS' \
     '    setprop sys.use_memfd true' \
     '    setprop init.svc_debug.no_fatal.lmkd true' \
-    '    copy /proc/1/mounts /data/droidpc-mounts' \
+    '    copy /proc/1/mounts /tmp/droidpc-run/droidpc-mounts' \
     '    mkdir /dev/binderfs 0755 root root' \
     '    mount binder binder /dev/binderfs' \
     '    chmod 0666 /dev/binderfs/binder' \
@@ -743,17 +750,17 @@ printf '%s\n' \
     '    exec -- /system/bin/sh /tmp/droidpc-read-binder.sh' \
     '    exec -- /system/bin/sh /tmp/droidpc-read-cgroup.sh' \
     'on init' \
-    '    write /data/droidpc-init-trigger PASS' \
+    '    write /tmp/droidpc-run/droidpc-init-trigger PASS' \
     '    exec -- /system/bin/sh /tmp/droidpc-read-dev.sh' \
-    '    write /data/droidpc-drm-access DRM_GRAPHICS_CHECK_NOT_RUN' \
-    '    chown system graphics /data/droidpc-drm-access' \
-    '    exec - system graphics -- /system/bin/sh /tmp/droidpc-read-drm.sh /data/droidpc-drm-access' \
-    '    write /data/droidpc-drm-launcher-access DRM_GRAPHICS_CHECK_NOT_RUN' \
-    '    chown 10102 10102 /data/droidpc-drm-launcher-access' \
-    '    exec - 10102 10102 -- /system/bin/sh /tmp/droidpc-read-drm.sh /data/droidpc-drm-launcher-access' \
-    '    write /data/droidpc-drm-systemui-access DRM_GRAPHICS_CHECK_NOT_RUN' \
-    '    chown 10108 10108 /data/droidpc-drm-systemui-access' \
-    '    exec - 10108 10108 -- /system/bin/sh /tmp/droidpc-read-drm.sh /data/droidpc-drm-systemui-access' \
+    '    write /tmp/droidpc-run/droidpc-drm-access DRM_GRAPHICS_CHECK_NOT_RUN' \
+    '    chown system graphics /tmp/droidpc-run/droidpc-drm-access' \
+    '    exec - system graphics -- /system/bin/sh /tmp/droidpc-read-drm.sh /tmp/droidpc-run/droidpc-drm-access' \
+    '    write /tmp/droidpc-run/droidpc-drm-launcher-access DRM_GRAPHICS_CHECK_NOT_RUN' \
+    '    chown 10102 10102 /tmp/droidpc-run/droidpc-drm-launcher-access' \
+    '    exec - 10102 10102 -- /system/bin/sh /tmp/droidpc-read-drm.sh /tmp/droidpc-run/droidpc-drm-launcher-access' \
+    '    write /tmp/droidpc-run/droidpc-drm-systemui-access DRM_GRAPHICS_CHECK_NOT_RUN' \
+    '    chown 10108 10108 /tmp/droidpc-run/droidpc-drm-systemui-access' \
+    '    exec - 10108 10108 -- /system/bin/sh /tmp/droidpc-read-drm.sh /tmp/droidpc-run/droidpc-drm-systemui-access' \
     '    task_profiles HighPerformance' \
     "    exec -- /system/bin/sh /tmp/droidpc-read-profile.sh $vendor_namespace" \
     '    exec_background -- /system/bin/sh /tmp/droidpc-read-final-state.sh' \
@@ -761,11 +768,11 @@ printf '%s\n' \
     '    exec_background -- /system/bin/sh /tmp/droidpc-capture-logcat.sh' \
     '    exec_background -- /system/bin/sh /tmp/droidpc-capture-devices.sh' \
     'on charger' \
-    '    write /data/droidpc-charger-trigger PASS' \
+    '    write /tmp/droidpc-run/droidpc-charger-trigger PASS' \
     'on late-init' \
-    '    write /data/droidpc-late-init-trigger PASS' \
+    '    write /tmp/droidpc-run/droidpc-late-init-trigger PASS' \
     'on property:sys.boot_completed=1' \
-    '    write /data/droidpc-boot-completed PASS' \
+    '    write /tmp/droidpc-run/droidpc-boot-completed PASS' \
     > "$tmp/probe.rc"
 if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
     cat >> "$tmp/probe.rc" <<'RC'
@@ -850,7 +857,8 @@ set -- "$@" \
         --ro-bind "$tmp/vendor" /vendor \
         --ro-bind "$tmp/vendor-properties.prop" "$vendor_property_path" \
         --proc /proc --dev /dev \
-        --dir /dev/socket --tmpfs /tmp
+        --dir /dev/socket --tmpfs /tmp \
+        --bind "$tmp/guest-diagnostics" /tmp/droidpc-run
 if [ -n "$camera_nodes" ]; then
     for camera_name in $camera_nodes; do
         set -- "$@" --dev-bind "$tmp/camera/$camera_name" "/dev/$camera_name"
@@ -1091,6 +1099,13 @@ else
     timeout --signal=TERM --kill-after=2s 180s "$@" 3>"$tmp/guest-info.json" || status=$?
 fi
 
+# The guest can change its report entries. Read only bounded regular files
+# into storage it cannot access before interpreting or copying their contents.
+report_dir=$tmp/report
+if ! /usr/bin/python3 -E -s -B "$root/scripts/snapshot_probe_report.py" \
+    "$tmp/guest-diagnostics" "$report_dir"; then
+    echo "Current-run Android diagnostics are unavailable" >&2
+fi
 echo "INIT_PROBE_STATUS=$status"
 if [ -n "$render_node" ]; then
     echo "HOST_RENDER_NODE_AVAILABLE"
@@ -1113,62 +1128,62 @@ if [ -n "$wayland_socket" ]; then
 else
     echo "HOST_WAYLAND_SOCKET_MISSING"
 fi
-if [ -s "$data_dir/droidpc-early-init" ]; then
+if [ -s "$report_dir/droidpc-early-init" ]; then
     echo "INIT_EARLY_INIT_OK"
 else
     echo "INIT_EARLY_INIT_MISSING"
 fi
-if [ -s "$data_dir/droidpc-init-trigger" ]; then
+if [ -s "$report_dir/droidpc-init-trigger" ]; then
     echo "INIT_TRIGGER_OK"
 else
     echo "INIT_TRIGGER_MISSING"
 fi
-if [ -s "$data_dir/droidpc-mounts" ]; then
+if [ -s "$report_dir/droidpc-mounts" ]; then
     echo "--- Guest cgroup mounts ---"
     awk '$3 == "cgroup" || $3 == "cgroup2" { print }' \
-        "$data_dir/droidpc-mounts"
+        "$report_dir/droidpc-mounts"
 else
     echo "GUEST_MOUNT_LIST_MISSING"
 fi
 for name in controllers enabled; do
-    if [ -f "$data_dir/droidpc-$name" ]; then
+    if [ -f "$report_dir/droidpc-$name" ]; then
         printf 'GUEST_CGROUP_%s=' "$name"
-        cat "$data_dir/droidpc-$name"
+        cat "$report_dir/droidpc-$name"
         printf '\n'
     else
         echo "GUEST_CGROUP_${name}_MISSING"
     fi
 done
-if [ -f "$data_dir/droidpc-devices" ]; then
+if [ -f "$report_dir/droidpc-devices" ]; then
     echo "--- Guest /dev entries ---"
-    cat "$data_dir/droidpc-devices"
-    if [ -f "$data_dir/droidpc-dri-devices" ]; then
+    cat "$report_dir/droidpc-devices"
+    if [ -f "$report_dir/droidpc-dri-devices" ]; then
         echo "--- Guest DRM devices ---"
-        cat "$data_dir/droidpc-dri-devices"
+        cat "$report_dir/droidpc-dri-devices"
     fi
-    if [ -f "$data_dir/droidpc-drm-access" ]; then
+    if [ -f "$report_dir/droidpc-drm-access" ]; then
         echo "--- Android system user DRM access ---"
-        cat "$data_dir/droidpc-drm-access"
+        cat "$report_dir/droidpc-drm-access"
     fi
     for app in launcher systemui; do
-        if [ -f "$data_dir/droidpc-drm-$app-access" ]; then
+        if [ -f "$report_dir/droidpc-drm-$app-access" ]; then
             echo "--- Android $app DRM access ---"
-            cat "$data_dir/droidpc-drm-$app-access"
+            cat "$report_dir/droidpc-drm-$app-access"
         fi
     done
 else
     echo "GUEST_DEVICE_LIST_MISSING"
 fi
-if [ -f "$data_dir/droidpc-binder" ]; then
+if [ -f "$report_dir/droidpc-binder" ]; then
     echo "--- Guest Binder access ---"
-    cat "$data_dir/droidpc-binder"
+    cat "$report_dir/droidpc-binder"
 else
     echo "GUEST_BINDER_CHECK_MISSING"
 fi
-if [ -f "$data_dir/droidpc-boringssl-status" ]; then
+if [ -f "$report_dir/droidpc-boringssl-status" ]; then
     printf 'BORINGSSL_SELF_TEST32_STATUS='
-    cat "$data_dir/droidpc-boringssl-status"
-    cat "$data_dir/droidpc-boringssl"
+    cat "$report_dir/droidpc-boringssl-status"
+    cat "$report_dir/droidpc-boringssl"
 else
     echo "BORINGSSL_SELF_TEST32_DIAGNOSTIC_MISSING"
 fi
@@ -1178,17 +1193,17 @@ if grep -q "Command 'task_profiles HighPerformance'.*failed" \
 else
     echo "TASK_PROFILE_ACTION_NO_FAILURE_REPORTED"
 fi
-if [ -f "$data_dir/droidpc-profile-cgroup" ]; then
+if [ -f "$report_dir/droidpc-profile-cgroup" ]; then
     printf 'GUEST_INIT_CGROUP='
-    cat "$data_dir/droidpc-profile-cgroup"
+    cat "$report_dir/droidpc-profile-cgroup"
 else
     echo "GUEST_INIT_CGROUP_MISSING"
 fi
 for name in bootmode crypto-state; do
     label=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
     printf 'GUEST_%s=' "$label"
-    if [ -f "$data_dir/droidpc-$name" ]; then
-        cat "$data_dir/droidpc-$name"
+    if [ -f "$report_dir/droidpc-$name" ]; then
+        cat "$report_dir/droidpc-$name"
     else
         echo "UNAVAILABLE"
     fi
@@ -1197,52 +1212,58 @@ for name in lcd-density hardware-egl hardware-gralloc hardware-vulkan \
     use-memfd stub-sensors-hal host-uid host-gid; do
     label=$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')
     printf 'GUEST_%s=' "$label"
-    if [ -f "$data_dir/droidpc-$name" ]; then
-        cat "$data_dir/droidpc-$name"
+    if [ -f "$report_dir/droidpc-$name" ]; then
+        cat "$report_dir/droidpc-$name"
     else
         echo "UNAVAILABLE"
     fi
 done
 for name in uid-map gid-map; do
     printf 'GUEST_%s=' "$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')"
-    if [ -f "$data_dir/droidpc-$name" ]; then
-        tr '\n' ';' < "$data_dir/droidpc-$name"
+    if [ -f "$report_dir/droidpc-$name" ]; then
+        tr '\n' ';' < "$report_dir/droidpc-$name"
         printf '\n'
     else
         echo UNAVAILABLE
     fi
 done
-if [ -f "$data_dir/droidpc-final-state" ]; then
+if [ -f "$report_dir/droidpc-final-state" ]; then
     echo "--- Guest final boot/service state ---"
-    cat "$data_dir/droidpc-final-state"
+    cat "$report_dir/droidpc-final-state"
 else
     echo "GUEST_FINAL_STATE_UNAVAILABLE"
 fi
-if [ -s "$data_dir/droidpc-screenshot.png" ]; then
+if [ -s "$report_dir/droidpc-screenshot.png" ]; then
     screenshot=$(mktemp --suffix=.png /tmp/droidpc-screen.XXXXXX)
-    cp "$data_dir/droidpc-screenshot.png" "$screenshot"
+    cp "$report_dir/droidpc-screenshot.png" "$screenshot"
     chown "$SUDO_USER" "$screenshot"
     chmod 0600 "$screenshot"
     echo "ANDROID_SCREENSHOT=$screenshot"
 else
     echo "ANDROID_SCREENSHOT_MISSING"
 fi
-if [ -f "$data_dir/droidpc-system-server-backtrace" ]; then
+if [ -f "$report_dir/droidpc-system-server-backtrace" ]; then
     echo "--- Bounded SystemServer backtrace (first 160 lines) ---"
-    sed -n '1,160p' "$data_dir/droidpc-system-server-backtrace"
+    sed -n '1,160p' "$report_dir/droidpc-system-server-backtrace"
 fi
-if [ -s "$data_dir/droidpc-charger-trigger" ]; then
+if [ -s "$report_dir/droidpc-charger-trigger" ]; then
     echo "CHARGER_TRIGGERED"
 else
     echo "CHARGER_NOT_TRIGGERED"
 fi
-if [ -s "$data_dir/droidpc-late-init-trigger" ]; then
+if [ -s "$report_dir/droidpc-late-init-trigger" ]; then
     echo "LATE_INIT_TRIGGERED"
 else
     echo "LATE_INIT_NOT_TRIGGERED"
 fi
-if [ -s "$data_dir/droidpc-boot-completed" ]; then
-    echo "ANDROID_BOOT_COMPLETED"
+if [ -f "$report_dir/droidpc-boot-completed" ] &&
+    grep -qx PASS "$report_dir/droidpc-boot-completed"; then
+    if [ -f "$report_dir/droidpc-framework-ready" ] &&
+        grep -qx READY "$report_dir/droidpc-framework-ready"; then
+        echo "ANDROID_BOOT_COMPLETED"
+    else
+        echo "ANDROID_BOOT_PROPERTY_REACHED_FRAMEWORK_UNCONFIRMED"
+    fi
 else
     echo "ANDROID_BOOT_NOT_COMPLETED"
 fi
@@ -1250,10 +1271,10 @@ echo "--- Android init log (start) ---"
 sed -n '1,80p' "$tmp/kmsg"
 echo "--- Android init log (recent) ---"
 tail -n 120 "$tmp/kmsg"
-if [ -f "$data_dir/droidpc-logcat" ]; then
+if [ -f "$report_dir/droidpc-logcat" ]; then
     echo "--- Android logcat failures ---"
     grep -E -i 'lmkd|lowmemorykiller|lowmemdetector|psi|memory pressure|bpfloader|zygote|system_server|systemserver|SystemServer|ActivityManager|AndroidRuntime|surfaceflinger|incidentd|fatal|crash|boot_completed|DEBUG|signal 11|hwcomposer|composer|gralloc|angle|egl|vulkan|wayland|wl_display' \
-        "$data_dir/droidpc-logcat" | tail -n 180 || true
+        "$report_dir/droidpc-logcat" | tail -n 180 || true
 else
     echo "ANDROID_LOGCAT_MISSING"
 fi

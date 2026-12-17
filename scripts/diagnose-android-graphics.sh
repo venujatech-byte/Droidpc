@@ -37,7 +37,6 @@ if [ -z "$found" ]; then
 fi
 
 printf 'DROIDPC_GUEST_HOST_PID=%s\n' "$found"
-guest=/proc/$found/root
 if [ "$mode" = --cgroup ]; then
     set -- nsenter --target "$found" --mount --pid --net --cgroup --root --wdns=/ --
 else
@@ -171,9 +170,6 @@ if [ "$mode" = --verify ] || [ "$mode" = --verify-preview ] || [ "$mode" = --ver
     cat "$report"
     if [ "$result" -ne 0 ]; then
         echo 'Device verification failed; collecting camera initialization errors.'
-        for device_log in "$guest/data/droidpc-devices.log.1" "$guest/data/droidpc-devices.log"; do
-            [ ! -f "$device_log" ] || { grep -Ei "CamPrvdr|ExtCam|CameraService|CameraProviderManager|HandleImporter|[Gg]ralloc|minigbm|GBM" "$device_log" | tail -35 || true; }
-        done
         timeout --kill-after=2s 5s "$@" /system/bin/sh -c '
             logcat -d -v threadtime -s "CamPrvdr@2.4-external:V" "CamPrvdr@2.7-external:V" "ExtCamDev@3.4:V" "ExtCamDev@3.5:V" "ExtCamDevSsn@3.4:V" "ExtCamDevSsn@3.5:V" "Camera3-Device:V" "CameraService:V" "CameraProviderManager:V" "*:S" | tail -80
             dumpsys media.camera | sed -n "1,55p"
@@ -225,21 +221,32 @@ if [ "$devices" = 1 ]; then
             dumpsys ethernet
         ' 2>&1 | head -100 || true
     printf '\n--- Camera and network errors ---\n'
-    for log in "$guest/data/droidpc-devices.log.1" "$guest/data/droidpc-devices.log" "$guest/data/droidpc-logcat.1" "$guest/data/droidpc-logcat"; do
-        [ -f "$log" ] || continue
-        grep -Ei 'CamPrvdr|ExtCam|CameraProviderManager|v4l2|camera.*(denied|fail|error|device|external)|external.*camera|libnetd_updatable_init|BpfHandler|XfrmController|EthernetTracker|IpClient|DhcpClient' "$log" | tail -70 || true
-    done
+    timeout --kill-after=2s 5s "$@" /system/bin/sh -c '
+        logcat -d -b all -v threadtime |
+            grep -Ei "CamPrvdr|ExtCam|CameraProviderManager|v4l2|camera.*(denied|fail|error|device|external)|external.*camera|libnetd_updatable_init|BpfHandler|XfrmController|EthernetTracker|IpClient|DhcpClient" |
+            tail -70
+    ' || true
     exit 0
 fi
 printf '\n--- Boot state ---\n'
-cat "$guest/data/droidpc-final-state" 2>/dev/null || true
-printf '\n--- Graphics startup messages (repeated service lookups excluded) ---\n'
-for log in "$guest/data/droidpc-logcat.1" "$guest/data/droidpc-logcat"; do
-    [ -f "$log" ] || continue
-    grep -Ei ' (SurfaceFlinger|hwcomposer|EGL-MAIN|MESA-LOADER|RenderEngine|HWC2|HWComposer)[[:space:]]*:|Fatal signal|Abort message' "$log" | tail -80 || true
-done
-printf '\n--- Init graphics messages ---\n'
-grep -Ei 'surfaceflinger|hwcomposer|graphics.composer|droidpc-screen' "$guest/dev/kmsg" | tail -40 || true
+timeout --kill-after=2s 10s "$@" /system/bin/sh -c '
+    report=/tmp/droidpc-run/droidpc-final-state
+    if [ -f "$report" ] && [ ! -L "$report" ]; then
+        head -c 2097152 "$report"
+    else
+        echo "Current-run boot report unavailable"
+    fi
+    echo "--- Graphics startup messages (repeated service lookups excluded) ---"
+    logcat -d -b all -v threadtime |
+        grep -Ei " (SurfaceFlinger|hwcomposer|EGL-MAIN|MESA-LOADER|RenderEngine|HWC2|HWComposer)[[:space:]]*:|Fatal signal|Abort message" |
+        tail -80
+    echo "--- Init graphics messages ---"
+    if [ -f /dev/kmsg ] && [ ! -L /dev/kmsg ]; then
+        head -c 2097152 /dev/kmsg |
+            grep -Ei "surfaceflinger|hwcomposer|graphics.composer|droidpc-screen" |
+            tail -40
+    fi
+' || true
 for name in surfaceflinger android.hardware.graphics.composer@2.1-service; do
     printf '\n--- Native stacks: %s ---\n' "$name"
     timeout --signal=TERM --kill-after=2s 15s nsenter --target "$found" --mount --pid --root --wdns=/ -- \

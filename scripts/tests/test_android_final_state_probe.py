@@ -241,7 +241,7 @@ os.kill(os.getppid(), signal.SIGTERM)
             commands = root / 'bin'
             commands.mkdir()
             script = root / 'probe.sh'
-            script.write_text(helper.replace('/data', str(data))
+            script.write_text(helper.replace('/tmp/droidpc-run', str(data)).replace('/data/anr', str(data / 'anr'))
                               .replace('/system/bin/service', 'service')
                               .replace('/system/bin/screencap', 'screencap'))
             state = root / 'boot-property-read'
@@ -273,6 +273,39 @@ else echo running; fi
                           (data / 'droidpc-final-state').read_text())
             self.assertEqual((data / 'droidpc-screenshot.png').read_bytes(),
                              b'PNG')
+            self.assertEqual((data / 'droidpc-framework-ready').read_text(), 'READY\n')
+
+
+    def test_boot_property_does_not_claim_failed_framework_service_ready(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / 'probe-android-init.sh').read_text()
+        helper = source.split(
+            'cat > "$tmp/read-final-state.sh" <<\'SH\'\n', 1
+        )[1].split('\nSH\n', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / 'report'
+            report.mkdir()
+            script = (
+                "getprop() { echo 1; }\n"
+                "pidof() { echo 42; }\n"
+                "ps() { :; }\n"
+                "service() {\n"
+                "  if [ \"$2\" = activity ]; then echo 'Service activity: found';\n"
+                "  else echo 'Service package: not found'; fi\n"
+                "}\n"
+                "screencap() { :; }\n"
+                + helper.replace('/tmp/droidpc-run', str(report))
+                        .replace('/data/anr', str(root / 'anr'))
+                        .replace('/system/bin/service', 'service')
+                        .replace('/system/bin/screencap', 'screencap')
+            )
+            result = subprocess.run(['sh', '-c', script], capture_output=True,
+                                    text=True, timeout=3)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            state = (report / 'droidpc-final-state').read_text()
+            self.assertIn('FRAMEWORK_READINESS_NOT_CONFIRMED', state)
+            self.assertFalse((report / 'droidpc-framework-ready').exists())
 
     def test_snapshot_is_written_before_boot_wait(self):
         source = (Path(__file__).resolve().parents[1]
@@ -288,7 +321,7 @@ else echo running; fi
             commands = root / 'bin'
             commands.mkdir()
             script = root / 'probe.sh'
-            script.write_text(helper.replace('/data', str(data)).replace(
+            script.write_text(helper.replace('/tmp/droidpc-run', str(data)).replace('/data/anr', str(data / 'anr')).replace(
                 '/system/bin/service', 'service'))
             report = data / 'droidpc-final-state'
             state = root / 'boot-property-read'
