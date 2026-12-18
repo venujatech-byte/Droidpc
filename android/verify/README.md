@@ -132,6 +132,42 @@ baseline's `/data`. A snapshot uses temporary disk space until the probe's
 cleanup. No supplied digest authorizes an image from an untrusted source.
 
 
+
+## Verified vendor-only diagnostic comparison
+
+The opt-in profile `waydroid-20260428` keeps the pinned September 2026
+x86-64 Android 13 VANILLA system image and uses the official April x86-64
+MAINLINE vendor image. It is a comparison, not a default downgrade or a
+guarantee of compatibility: the upstream report demonstrated a vendor-only
+rollback with a **GAPPS** system, and DroidPC's launcher differs from Waydroid.
+[Waydroid issue #2436](https://github.com/waydroid/waydroid/issues/2436) describes
+a September vendor multi-window regression and the April comparison.
+
+Download only the [Waydroid April vendor archive](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_x86_64/lineage-20.0-20260428-MAINLINE-waydroid_x86_64-vendor.zip/download).
+Compare the ZIP size and digest with the
+[official OTA manifest](https://raw.githubusercontent.com/waydroid/OTA/master/vendor/waydroid_x86_64/MAINLINE.json)
+**before** extracting a new image. The verified archive contains exactly
+one regular entry named `vendor.img`. It was streamed to EOF and checked
+against the following raw pin; no image was mounted or booted.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| April vendor ZIP | 189192029 | `cba35433ffca73ed349e096b1daec495b3204e01c0e541c4203671e6d648e874` |
+| April raw vendor.img | 561504256 | `5edafb92678c5abec7c8403c6873ce1de583009a57a6cb6de44d99f9b3f5c070` |
+| September raw system.img (unchanged) | 1827717120 | `30c87ee44412fee4f50173716a6bb7c6941d3021853f0adab4a249da8a9455ab` |
+
+Without sudo, prepare a **new** directory containing a regular copy of the
+September `system.img` and the extracted April `vendor.img`. Keep the
+baseline directory and its data intact. For this explicit disposable native
+comparison, the launch manager selects
+`snapshot_image_pair.py --native-vendor-profile waydroid-20260428` with that
+directory. The helper rejects a manifest or manifest digest alongside the
+profile. It snapshots and verifies both raw files before any filesystem
+parser may use the copies. The profile never searches for alternatives,
+selects by filename alone, downloads, or silently falls back. Start with
+the existing pinned pair to isolate the input and lifecycle fixes first.
+
+
 ## Tests
 
 ```sh

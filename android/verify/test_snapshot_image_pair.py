@@ -52,6 +52,39 @@ class SnapshotTests(unittest.TestCase):
             snapshot.snapshot_pair(self.source, self.destination)
         self.assertEqual((self.destination / "system.img").read_bytes(), self.bytes["system"])
 
+    def test_native_vendor_profile_keeps_baseline_system_and_explicit_vendor(self):
+        pins = snapshot.select_pins(None, None, "waydroid-20260428")
+        self.assertEqual(pins["system"], snapshot.BASELINE["system"])
+        self.assertEqual(pins["vendor"], snapshot.NATIVE_VENDOR_PROFILES["waydroid-20260428"])
+        self.assertNotEqual(pins["vendor"], snapshot.BASELINE["vendor"])
+        self.assertEqual(snapshot.select_pins(None, None), snapshot.BASELINE)
+
+    def test_native_vendor_profile_is_exclusive_and_unknown_names_refused(self):
+        for manifest, digest in ((self.manifest, None), (None, self.digest),
+                                 (self.manifest, self.digest)):
+            with self.subTest(manifest=manifest, digest=digest), self.assertRaisesRegex(
+                ValueError, "cannot be combined"
+            ):
+                snapshot.select_pins(manifest, digest, "waydroid-20260428")
+        with self.assertRaisesRegex(ValueError, "unknown native vendor profile"):
+            snapshot.select_pins(None, None, "whatever-was-present")
+
+    def test_native_pair_requires_both_bytes_and_never_falls_back(self):
+        with patch.object(snapshot, "BASELINE", self.pins), patch.object(
+            snapshot, "NATIVE_VENDOR_PROFILES", {"fixture": self.pins["vendor"]}
+        ):
+            snapshot.snapshot_pair(self.source, self.destination, native_vendor_profile="fixture")
+            self.assertEqual((self.destination / "vendor.img").read_bytes(), self.bytes["vendor"])
+            for kind in ("system", "vendor"):
+                with self.subTest(kind=kind):
+                    src = self.source / f"{kind}.img"
+                    src.write_bytes(b"X" * len(self.bytes[kind]))
+                    target = self.parent / f"wrong-{kind}"
+                    with self.assertRaisesRegex(ValueError, "SHA-256"):
+                        snapshot.snapshot_pair(self.source, target, native_vendor_profile="fixture")
+                    self.assertFalse(target.exists())
+                    src.write_bytes(self.bytes[kind])
+
     def test_missing_custom_hash_or_manifest_is_not_a_bypass(self):
         for manifest, digest in ((self.manifest, None), (None, self.digest), (self.manifest, "a")):
             with self.subTest(manifest=manifest, digest=digest), self.assertRaisesRegex(

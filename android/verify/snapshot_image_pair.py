@@ -27,6 +27,14 @@ BASELINE = {
         "sha256": "5cc4267517ded28f1cf60a5d2b6e8b88b15d8520de1f55a39de7764e7929a877",
     },
 }
+# Explicit experimental combinations, never selected by image presence.
+# The vendor pin was derived from the April ZIP checked against the official OTA digest.
+NATIVE_VENDOR_PROFILES = {
+    "waydroid-20260428": {
+        "size": 561_504_256,
+        "sha256": "5edafb92678c5abec7c8403c6873ce1de583009a57a6cb6de44d99f9b3f5c070",
+    },
+}
 NAMES = ("system", "vendor")
 CHUNK = 1024 * 1024
 ZERO = bytes(CHUNK)
@@ -77,7 +85,14 @@ def limited_read(fd, length):
     return bytes(data)
 
 
-def select_pins(manifest, manifest_sha256):
+def select_pins(manifest, manifest_sha256, native_vendor_profile=None):
+    if native_vendor_profile is not None:
+        if manifest is not None or manifest_sha256 is not None:
+            raise ValueError("native vendor profile cannot be combined with a custom manifest")
+        if native_vendor_profile not in NATIVE_VENDOR_PROFILES:
+            raise ValueError("unknown native vendor profile")
+        return {"system": BASELINE["system"],
+                "vendor": NATIVE_VENDOR_PROFILES[native_vendor_profile]}
     if manifest is None and manifest_sha256 is None:
         return BASELINE
     if manifest is None or not is_sha256(manifest_sha256):
@@ -187,8 +202,9 @@ def snapshot_image(source_dir, destination_dir, name, pin):
             os.close(destination)
 
 
-def snapshot_pair(source, destination, manifest=None, manifest_sha256=None):
-    pins = select_pins(manifest, manifest_sha256)
+def snapshot_pair(source, destination, manifest=None, manifest_sha256=None, *,
+                  native_vendor_profile=None):
+    pins = select_pins(manifest, manifest_sha256, native_vendor_profile)
     destination = Path(destination)
     if ".." in destination.parts or destination.name in ("", ".", ".."):
         raise ValueError("supply a new snapshot directory beneath a private parent")
@@ -222,9 +238,12 @@ def main(argv=None):
                         help="new snapshot directory within a protected private parent")
     parser.add_argument("--manifest", type=Path, help="explicit custom image-pair.json")
     parser.add_argument("--manifest-sha256", help="independently trusted digest of custom manifest")
+    parser.add_argument("--native-vendor-profile", choices=tuple(NATIVE_VENDOR_PROFILES),
+                        help="use an explicitly pinned native development vendor comparison")
     args = parser.parse_args(argv)
     try:
-        snapshot_pair(args.source, args.destination, args.manifest, args.manifest_sha256)
+        snapshot_pair(args.source, args.destination, args.manifest, args.manifest_sha256,
+                      native_vendor_profile=args.native_vendor_profile)
     except (OSError, ValueError) as error:
         print(f"Image snapshot refused: {error}", file=sys.stderr)
         return 1
