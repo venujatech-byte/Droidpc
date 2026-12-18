@@ -28,6 +28,24 @@ the wrapper is active. This change prevents competing development wrapper
 launches; it does not turn the development probe into an isolation boundary
 for untrusted Android apps.
 
+## Terminal visibility and shutdown
+
+The foreground native probe follows the launcher lifetime. It does not start
+a mirror viewer and has no watcher that stops Android when a terminal window
+loses focus or is minimized. An actual controlling-terminal hangup is
+different: HUP can reach the wrapper and trigger probe teardown. The offline
+test keeps a Linux PTY open through a resize, then closes it to exercise the
+kernel hangup and cleanup. It does not simulate a desktop compositor.
+
+If both app windows disappear when minimizing, run the
+[read-only native diagnostic](NATIVE-DIAGNOSTIC.md) from a second terminal
+before and after using the original terminal's minimize control. Compare
+guest PID plus start ticks, and the Settings/Jelly task bounds. If the same
+guest and tasks remain, do not attribute the window loss to container
+shutdown. If the guest is gone or changed, preserve the first terminal's
+exit/error output before another launch; a missing guest alone does not
+identify HUP as the cause.
+
 To exercise the entry point without real policy changes, sudo, or mounts:
 
 ```sh

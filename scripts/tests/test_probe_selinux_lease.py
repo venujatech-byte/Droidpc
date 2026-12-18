@@ -5,11 +5,18 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
 import unittest
+
+if sys.platform == "linux":
+    import fcntl
+    import pty
+    import termios
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,6 +114,8 @@ class ProbeLeaseTests(unittest.TestCase):
             [ ! -e "/proc/$$/fd/9" ]
             [ -f "$CASE_DIR/policy.pp" ]
             trap 'echo probe-term >> "$CASE_DIR/events"; exit 143' TERM
+            trap 'echo probe-hup >> "$CASE_DIR/events"; exit 129' HUP
+            trap 'echo probe-winch >> "$CASE_DIR/events"' WINCH
             printf '%s\\n' probe >> "$CASE_DIR/events"
             while [ -f "$CASE_DIR/wait-probe" ]; do sleep 0.02; done
             exit "${CASE_PROBE_STATUS:-0}"
@@ -134,12 +143,23 @@ class ProbeLeaseTests(unittest.TestCase):
         block.touch()
         return block
 
-    def start(self, **env):
+    def start(self, *, stdin=subprocess.DEVNULL, **env):
+        command = [self.wrapper]
+        if isinstance(stdin, int) and stdin >= 0:
+            # setsid in Popen detaches the bootstrap; TIOCSCTTY attaches only
+            # the test slave, before exec replaces the bootstrap with wrapper.
+            command = [
+                sys.executable, "-B", "-c",
+                "import fcntl, os, sys, termios;"
+                "fcntl.ioctl(0, termios.TIOCSCTTY, 0);"
+                "os.execv(sys.argv[1], sys.argv[1:])",
+                self.wrapper,
+            ]
         proc = subprocess.Popen(
-            [self.wrapper],
+            command,
             cwd=self.fixture,
             env={**self.env, **env},
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -246,6 +266,41 @@ class ProbeLeaseTests(unittest.TestCase):
         self.finish(first, 143)
         self.assertNotIn("probe", self.read_events())
         self.assertEqual(self.read_events()[-2:], ["extract", "remove"])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires a Linux PTY")
+    def test_terminal_resize_keeps_probe_but_hangup_cleans_up(self):
+        # There is no compositor here. Working with the open PTY models
+        # a still-open terminal, and closing the master causes a real HUP.
+        try:
+            master_fd, slave_fd = pty.openpty()
+        except OSError as error:
+            self.skipTest(f"No PTY available: {error}")
+        master = os.fdopen(master_fd, "rb", buffering=0)
+        self.addCleanup(master.close)
+        gate = self.blocker("probe")
+        try:
+            first = self.start(stdin=slave_fd)
+        finally:
+            os.close(slave_fd)
+        self.wait_for_event("probe")
+
+        size = struct.pack("HHHH", 37, 121, 0, 0)
+        fcntl.ioctl(master.fileno(), termios.TIOCSWINSZ, size)
+        self.wait_for_event("probe-winch")
+        self.assertIsNone(first.poll())
+        self.assertTrue(self.policy.exists())
+        self.assertNotIn("remove", self.read_events())
+        self.finish(self.start(), 75)
+
+        master.close()
+        self.finish(first, 129)
+        events = self.read_events()
+        self.assertIn(events[-3], ("probe-hup", "probe-term"))
+        self.assertEqual(events[-2:], ["extract", "remove"])
+        self.assertFalse(self.policy.exists())
+        self.assertEqual(list(self.lease.iterdir()), [])
+        gate.unlink()
+        self.finish(self.start(), 0)
 
     def test_signals_stop_probe_before_cleanup(self):
         gate = self.blocker("probe")
