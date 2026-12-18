@@ -4,10 +4,8 @@ use std::process::Command;
 
 #[test]
 fn launch_forwards_exact_image_paths_to_the_privileged_probe() {
-    let temp = std::env::temp_dir().join(format!(
-        "droidpc-launch-fixture-{}",
-        std::process::id()
-    ));
+    let temp = std::env::temp_dir()
+        .join(format!("droidpc-launch-fixture-{}", std::process::id()));
     fs::create_dir(&temp).unwrap();
     struct RemoveDir(std::path::PathBuf);
     impl Drop for RemoveDir {
@@ -78,6 +76,7 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         command
             .current_dir(&temp)
             .env("PATH", &temp)
+            .env_remove("DROIDPC_IMAGES_DIR")
             .env_remove("DROIDPC_IMAGE_MANIFEST")
             .env_remove("DROIDPC_IMAGE_MANIFEST_SHA256")
             .env_remove("DROIDPC_PROBE_NETWORK")
@@ -101,7 +100,9 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         assert!(argv.contains(&"DROIDPC_NATIVE_PROBE=1"));
         assert!(argv.contains(&"DROIDPC_PROBE_WINDOW=1"));
         assert!(argv.contains(&"WAYLAND_DISPLAY=wayland-7"));
-        assert!(argv.contains(&format!("DROIDPC_PROBE_NETWORK={network}").as_str()));
+        assert!(
+            argv.contains(&format!("DROIDPC_PROBE_NETWORK={network}").as_str())
+        );
         for key in ["DROIDPC_NATIVE_PROBE", "WAYLAND_DISPLAY"] {
             assert_eq!(
                 argv.contains(&format!("--setenv={key}").as_str()),
@@ -109,6 +110,59 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
             );
         }
     }
+
+    let outcome = command()
+        .args(["launch", "--native-probe", "--detach"])
+        .env("WAYLAND_DISPLAY", "wayland-7")
+        .env("DROIDPC_CGROUP_V2", "0")
+        .env("DROIDPC_IMAGES_DIR", "/home/fixture/pair with spaces")
+        .output()
+        .unwrap();
+    assert!(outcome.status.success(), "{:?}", outcome.stderr);
+    let text = String::from_utf8(outcome.stdout).unwrap();
+    let args: Vec<_> = text.lines().collect();
+    for expected in [
+        "DROIDPC_NATIVE_PROBE=1",
+        "DROIDPC_PROBE_NETWORK=0",
+        "WAYLAND_DISPLAY=wayland-7",
+        "DROIDPC_IMAGES_DIR=/home/fixture/pair with spaces",
+        "systemd-run",
+        "droidpc-native-probe.service",
+        "--service-type=exec",
+        "--property=KillMode=mixed",
+        "--property=SuccessExitStatus=143",
+        "--property=StandardInput=null",
+        "--property=StandardOutput=journal",
+        "--property=StandardError=journal",
+        "--setenv=SUDO_USER",
+        "--setenv=DROIDPC_NATIVE_PROBE",
+        "--setenv=DROIDPC_IMAGES_DIR",
+        "--setenv=WAYLAND_DISPLAY",
+    ] {
+        assert!(args.contains(&expected), "missing {expected}");
+    }
+    assert!(
+        args.contains(
+            &format!("--working-directory={}", temp.display()).as_str()
+        )
+    );
+    for unwanted in ["--scope", "--wait", "--pipe", "--pty"] {
+        assert!(!args.contains(&unwanted), "unexpected {unwanted}");
+    }
+    let script = temp.join("scripts/probe-android-init-selinux.sh");
+    assert_eq!(args.last().copied(), script.to_str());
+    let delegated_detach = command()
+        .args(["launch", "--native-probe", "--detach"])
+        .env("WAYLAND_DISPLAY", "wayland-7")
+        .env("DROIDPC_CGROUP_V2", "1")
+        .output()
+        .unwrap();
+    assert!(!delegated_detach.status.success());
+    assert!(delegated_detach.stdout.is_empty(), "sudo must not start");
+    assert!(
+        String::from_utf8_lossy(&delegated_detach.stderr)
+            .contains("DROIDPC_CGROUP_V2")
+    );
 
     let no_socket = command()
         .args(["launch", "--native-probe"])
@@ -126,10 +180,68 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         .unwrap();
     assert!(!with_manifest.status.success());
     assert!(with_manifest.stdout.is_empty(), "sudo must not start");
-    assert!(String::from_utf8_lossy(&with_manifest.stderr).contains("verified"));
+    assert!(
+        String::from_utf8_lossy(&with_manifest.stderr).contains("verified")
+    );
 
     let viewer = command().arg("launch").output().unwrap();
     assert!(!viewer.status.success());
     assert!(viewer.stdout.is_empty(), "sudo must not start");
     assert!(String::from_utf8_lossy(&viewer.stderr).contains("droidpc-window"));
+}
+
+#[test]
+fn native_session_controls_only_the_fixed_transient_service() {
+    let temp = std::env::temp_dir()
+        .join(format!("droidpc-service-fixture-{}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    struct RemoveDir(std::path::PathBuf);
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RemoveDir(temp.clone());
+    for (name, code) in [("sudo", 0), ("systemctl", 3)] {
+        let stub = temp.join(name);
+        fs::write(
+            &stub,
+            format!("#!/bin/sh\nprintf '%s\n' {name} \"$@\"\nexit {code}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let cli = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_droidpc-cli"))
+            .current_dir(&temp)
+            .env("PATH", &temp)
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    for (action, expected, code) in [
+        ("status", "systemctl\n--no-pager\nstatus", 3),
+        (
+            "logs",
+            "sudo\njournalctl\n--boot\n--no-pager\n--lines=80\n--unit",
+            0,
+        ),
+        ("stop", "sudo\nsystemctl\nstop", 0),
+    ] {
+        let output = cli(&["native-session", action]);
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{expected}\ndroidpc-native-probe.service\n")
+        );
+    }
+    for invalid in [
+        vec!["native-session", "kill"],
+        vec!["native-session", "stop", "other.service"],
+        vec!["launch", "--detach"],
+    ] {
+        let output = cli(&invalid);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
 }

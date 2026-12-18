@@ -1,6 +1,17 @@
-use std::{env, path::Path, process::ExitCode};
+use std::{env, ffi::OsStr, path::Path, process::ExitCode};
 
-pub fn run(native_probe: bool) -> ExitCode {
+#[derive(PartialEq, Eq)]
+pub enum Mode {
+    Viewer,
+    Native,
+    NativeDetached,
+}
+
+const NATIVE_SERVICE: &str = "droidpc-native-probe.service";
+
+pub fn run(mode: Mode) -> ExitCode {
+    let native_probe = mode != Mode::Viewer;
+    let detached = mode == Mode::NativeDetached;
     let root = match env::current_dir() {
         Ok(root) => root,
         Err(error) => {
@@ -26,6 +37,12 @@ pub fn run(native_probe: bool) -> ExitCode {
     {
         use std::{os::unix::process::CommandExt, process::Command};
         let cgroup_v2 = env::var("DROIDPC_CGROUP_V2").as_deref() == Ok("1");
+        if detached && cgroup_v2 {
+            eprintln!(
+                "The detached native probe does not support DROIDPC_CGROUP_V2=1; unset it or launch in the foreground."
+            );
+            return ExitCode::FAILURE;
+        }
 
         let image_env = [
             "DROIDPC_IMAGES_DIR",
@@ -37,7 +54,9 @@ pub fn run(native_probe: bool) -> ExitCode {
                 env::var_os(key).is_some_and(|value| !value.is_empty())
             })
         {
-            eprintln!("Native probe requires the built-in verified image pair.");
+            eprintln!(
+                "Native probe requires the built-in verified image pair."
+            );
             return ExitCode::FAILURE;
         }
         let mut command = Command::new("sudo");
@@ -86,7 +105,38 @@ pub fn run(native_probe: bool) -> ExitCode {
                 command.arg(assignment);
             }
         }
-        if cgroup_v2 {
+        if detached {
+            // A transient *service*, unlike a scope, is spawned by systemd
+            // and has no terminal. Keep the wrapper as the main process so
+            // it can wait for guest cleanup before removing its host policy.
+            let mut working_directory =
+                std::ffi::OsString::from("--working-directory=");
+            working_directory.push(&root);
+            command.args([
+                "systemd-run",
+                "--unit",
+                NATIVE_SERVICE,
+                "--collect",
+                "--service-type=exec",
+                "--property=KillMode=mixed",
+                "--property=TimeoutStopSec=120s",
+                "--property=SuccessExitStatus=143",
+                "--property=StandardInput=null",
+                "--property=StandardOutput=journal",
+                "--property=StandardError=journal",
+                "--setenv=SUDO_USER",
+                "--setenv=DROIDPC_PROBE_HOST_CAPS",
+                "--setenv=DROIDPC_PROBE_WINDOW",
+                "--setenv=DROIDPC_NATIVE_PROBE",
+                "--setenv=DROIDPC_PROBE_NETWORK",
+                "--setenv=DROIDPC_GRALLOC",
+                "--setenv=WAYLAND_DISPLAY",
+            ]);
+            if env::var_os("DROIDPC_IMAGES_DIR").is_some() {
+                command.arg("--setenv=DROIDPC_IMAGES_DIR");
+            }
+            command.arg(working_directory).arg("--").arg(&script);
+        } else if cgroup_v2 {
             command.args([
                 "DROIDPC_PROBE_CGROUP_V2=1",
                 "systemd-run",
@@ -130,4 +180,42 @@ pub fn run(native_probe: bool) -> ExitCode {
     #[cfg(not(unix))]
     eprintln!("Android container launch requires Linux");
     ExitCode::FAILURE
+}
+
+pub fn session(action: &OsStr) -> ExitCode {
+    use std::process::Command;
+    let status = match action.to_str() {
+        Some("status") => Command::new("systemctl")
+            .args(["--no-pager", "status", NATIVE_SERVICE])
+            .status(),
+        Some("logs") => Command::new("sudo")
+            .args([
+                "journalctl",
+                "--boot",
+                "--no-pager",
+                "--lines=80",
+                "--unit",
+                NATIVE_SERVICE,
+            ])
+            .status(),
+        Some("stop") => Command::new("sudo")
+            .args(["systemctl", "stop", NATIVE_SERVICE])
+            .status(),
+        _ => {
+            eprintln!("Usage: droidpc-cli native-session status|logs|stop");
+            return ExitCode::from(2);
+        }
+    };
+    match status {
+        Ok(status) => {
+            match status.code().and_then(|code| u8::try_from(code).ok()) {
+                Some(code) => ExitCode::from(code),
+                None => ExitCode::FAILURE,
+            }
+        }
+        Err(error) => {
+            eprintln!("Could not manage the native probe service: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

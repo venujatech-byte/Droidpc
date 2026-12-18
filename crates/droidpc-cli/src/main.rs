@@ -23,9 +23,21 @@ fn image_directory(
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [cmd] if cmd == "launch" => return launch::run(false),
+        [cmd] if cmd == "launch" => {
+            return launch::run(launch::Mode::Viewer);
+        }
         [cmd, flag] if cmd == "launch" && flag == "--native-probe" => {
-            return launch::run(true);
+            return launch::run(launch::Mode::Native);
+        }
+        [cmd, flag, detach]
+            if cmd == "launch"
+                && flag == "--native-probe"
+                && detach == "--detach" =>
+        {
+            return launch::run(launch::Mode::NativeDetached);
+        }
+        [cmd, subcommand] if cmd == "native-session" => {
+            return launch::session(subcommand);
         }
         _ => {}
     }
@@ -33,7 +45,7 @@ fn main() -> ExitCode {
         Some(images) => doctor::run(&images),
         None => {
             eprintln!(
-                "Usage: droidpc-cli doctor [--images DIR] | launch [--native-probe]"
+                "Usage: droidpc-cli doctor [--images DIR] | launch [--native-probe [--detach]] | native-session status|logs|stop"
             );
             ExitCode::from(2)
         }

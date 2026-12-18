@@ -42,10 +42,36 @@ on normal teardown. Networking defaults to off. If deliberately testing
 Jelly's download survival, set `DROIDPC_PROBE_NETWORK=1` before the same launch
 to use the existing private guest network, which adds no inbound port forwards.
 
-Keep the launch terminal open. It prints `NATIVE_WINDOW_PROBE=1`. No Rust/GTK
-viewer, screen or input pipe, or IME-disabling helper is set up. Closing a
-desktop window must not terminate the guest. Stop the guest from the launch
-terminal with Ctrl+C; a guest boot or process failure can still exit the probe.
+The foreground launch prints `NATIVE_WINDOW_PROBE=1`. Keep that terminal
+open, and stop the guest with Ctrl+C. A terminal close can hang up this
+foreground command; a terminal minimize should not stop a Linux process.
+
+To test with no connection to the launch terminal, use the optional transient
+systemd service **instead of** the foreground launch:
+
+```sh
+./target/release/droidpc-cli launch --native-probe --detach
+./target/release/droidpc-cli native-session status
+./target/release/droidpc-cli native-session logs
+# After testing, and before logging out of this Wayland session:
+./target/release/droidpc-cli native-session stop
+```
+
+Start it from the Wayland session you intend to use; it uses that desktop's
+socket but no terminal. This requires a running system systemd manager and the
+same sudo approval as the foreground probe. Unset `DROIDPC_CGROUP_V2` for this
+mode; the experimental delegated scope is foreground-only. The launch returning
+only means the service ran its command; use the guest diagnostic below to
+verify Android is ready. Logs are limited to the latest 80 journal lines for
+this service in the current host boot. The normal host lease prevents running
+both modes at once. The service does not automatically restart or reattach
+after desktop logout. Stop it explicitly to clean up the temporary policy and
+guest data.
+
+Neither mode starts a Rust/GTK viewer, capture pipe, injected input pipe, or
+IME-disabling helper. Closing an app window must not terminate the guest.
+Detaching does not fix a guest composer or input failure. If either window
+still disappears, record whether the service and the guest identity survived.
 
 From a second host terminal, run the fixed, read-only diagnostic:
 
