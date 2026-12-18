@@ -762,6 +762,7 @@ fi
 vendor_namespace=$(sed -n '1p' "$tmp/vendor-property-info")
 vendor_property_path=$(sed -n '2p' "$tmp/vendor-property-info")
 final_state_arg=
+native_input_init=
 if [ "$native_probe" = 1 ]; then
     if [ "$vendor_namespace" != waydroid ] ||
         [ "$vendor_property_path" != /vendor/waydroid.prop ]; then
@@ -773,10 +774,16 @@ if [ "$native_probe" = 1 ]; then
     printf '%s\n' 'persist.waydroid.multi_windows=true' \
         >> "$tmp/vendor-properties.prop"
     final_state_arg=' no-capture'
+    # The composer runs as the host UID with Android primary group system.
+    # A private root:system directory with inherited GID lets both the
+    # composer and EventHub reach the 0660 FIFOs, even for host UID != 1000.
+    # Create it before EventHub installs the input-directory watcher.
+    native_input_init='    mkdir /dev/input 2770 root system'
 fi
 
 printf '%s\n' \
     'on early-init' \
+    "$native_input_init" \
     '    write /tmp/droidpc-run/droidpc-early-init PASS' \
     '    setprop sys.use_memfd true' \
     '    setprop init.svc_debug.no_fatal.lmkd true' \

@@ -25,6 +25,32 @@ class FinalStateProbeTests(unittest.TestCase):
                       source)
         self.assertIn('--setenv WAYLAND_DISPLAY "$wayland_display"', source)
 
+    def test_native_launch_provisions_guest_input_in_early_init_only(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / 'probe-android-init.sh').read_text()
+        write_rc = ('final_state_arg=\n' + source.split('final_state_arg=\n', 1)[1]
+                    .split('    > "$tmp/probe.rc"', 1)[0] + '    > "$tmp/probe.rc"\n')
+        with tempfile.TemporaryDirectory() as temp:
+            for enabled in ('0', '1'):
+                result = subprocess.run(['/bin/sh', '-es'], input=write_rc,
+                                        env=os.environ | {
+                                            'native_probe': enabled,
+                                            'vendor_namespace': 'waydroid',
+                                            'vendor_property_path': '/vendor/waydroid.prop',
+                                            'tmp': temp,
+                                        }, check=True, text=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.stdout, '')
+                rc = (Path(temp) / 'probe.rc').read_text()
+                line = '    mkdir /dev/input 2770 root system\n'
+                if enabled == '1':
+                    self.assertTrue(rc.startswith('on early-init\n' + line))
+                    self.assertEqual(rc.count(line), 1)
+                else:
+                    self.assertNotIn('/dev/input', rc)
+        self.assertIn('--proc /proc --dev /dev', source)
+        self.assertNotRegex(source, r'--(?:dev-|ro-)?bind[^\n]* /dev/input')
+
     def test_window_input_fifo_collision_retries_without_removing_existing_path(self):
         source = (Path(__file__).resolve().parents[1]
                   / 'probe-android-init.sh').read_text()

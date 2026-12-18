@@ -1,6 +1,9 @@
 """Exercise the guest collector with canned Android CLI output."""
+import os
 from pathlib import Path
+import shlex
 import subprocess
+import tempfile
 import unittest
 
 
@@ -15,6 +18,9 @@ getprop() {
         sys.boot_completed) echo 1 ;;
         persist.waydroid.multi_windows) echo true ;;
         ro.hardware.gralloc) echo gbm ;;
+        waydroid.open_windows) echo 2 ;;
+        persist.waydroid.suspend) echo true ;;
+        waydroid.host.uid) printf '%s\n' "$DROIDPC_TEST_HOST_UID" ;;
         init.svc.vendor.hwcomposer-2-1) echo running ;;
     esac
 }
@@ -31,9 +37,9 @@ lshal() {
     [ "$*" = 'list --types=binderized -i -S' ] || return 91
     echo 'vendor.waydroid.task@1.0::IWaydroidTask/default alive'
 }
-ls() {
-    [ "$*" = '-ld /dev/input/wl_keyboard_events' ] || return 2
-    echo 'prw-rw---- 1 system system /dev/input/wl_keyboard_events'
+logcat() {
+    echo 'I/hwcomposer: window event'
+    echo 'E/hwcomposer: Failed to open pipe to InputFlinger: No such file or directory'
 }
 pidof() {
     case "$1" in
@@ -55,6 +61,21 @@ RootTask id=99 bounds=[0,0][800,600] displayId=19 userId=10
 END_STACK
 }
 dumpsys() {
+    if [ "$*" = '-t 5 input' ]; then
+        cat <<'END_INPUT'
+INPUT MANAGER (dumpsys input)
+Event Hub State:
+  Devices:
+    5: wayland_pointer
+      Path: /dev/input/wl_pointer_events
+    6: wayland_keyboard
+      Path: /dev/input/wl_keyboard_events
+Input Dispatcher State:
+  Private queue contents
+  Path: /dev/input/wl_touch_events
+END_INPUT
+        return
+    fi
     [ "$*" = '-t 5 activity activities' ] || return 91
     cat <<'END_ACTIVITY'
   * Task{14 #42 type=standard A=1000:com.android.settings}
@@ -69,10 +90,34 @@ END_ACTIVITY
 """
 
 
-def run_collector(stubs):
+def create_fifo(path, mode=0o660):
+    os.mkfifo(path, mode)
+    path.chmod(mode)
+
+
+def run_collector(stubs, input_dir=None, system_uid=None, host_uid=''):
+    if input_dir is None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "input"
+            directory.mkdir()
+            directory.chmod(0o2770)
+            for name in ("pointer", "keyboard"):
+                create_fifo(directory / f"wl_{name}_events")
+            return run_collector(stubs, directory, system_uid, host_uid)
+
+    # Exercise real stat/type checks without privileged chown. Only remap
+    # the Android UID/GID expectations to the fixture account.
+    system_uid = os.getuid() if system_uid is None else system_uid
+    collector = COLLECTOR.replace(
+        "native_input_dir=/dev/input",
+        f"native_input_dir={shlex.quote(str(input_dir))}",
+    ).replace("2770:0:1000", f"2770:{os.getuid()}:{os.getgid()}").replace(
+        "660:1000:1000", f"660:{system_uid}:{os.getgid()}"
+    ).replace("660:$native_input_uid:1000", f"660:$native_input_uid:{os.getgid()}")
     return subprocess.run(
         ["sh", "-s"],
-        input=stubs + "\n" + COLLECTOR,
+        input=stubs + "\n" + collector,
+        env=os.environ | {"DROIDPC_TEST_HOST_UID": host_uid},
         text=True,
         capture_output=True,
         timeout=5,
@@ -88,11 +133,17 @@ class NativeCapabilitiesTests(unittest.TestCase):
             "sys.boot_completed=1",
             "persist.waydroid.multi_windows=true",
             "waydroid.active_apps=[unset]",
+            "waydroid.open_windows=2",
+            "persist.waydroid.suspend=true",
             "feature:android.hardware.type.pc",
             "activity_task:",
             "IWaydroidTask/default alive",
-            "prw-rw---- 1 system system /dev/input/wl_keyboard_events",
-            "/dev/input/wl_tablet_events [missing or inaccessible]",
+            f"wl_keyboard_events [FIFO; mode:uid:gid=660:{os.getuid()}:{os.getgid()}]",
+            "wl_tablet_events [missing]",
+            "EventHub registered: pointer",
+            "EventHub registered: keyboard",
+            "DROIDPC_NATIVE_INPUT_PREREQUISITES=observed",
+            "Failed to open pipe to InputFlinger: No such file or directory",
             "com.android.settings/.Settings t42",
             "org.lineageos.jelly/.MainActivity t43",
             "init.svc.droidpc-screen=[unset]",
@@ -105,10 +156,71 @@ class NativeCapabilitiesTests(unittest.TestCase):
         ):
             self.assertIn(clue, result.stdout)
         for irrelevant in ("feature:unrelated", "notification:", "/private",
+                           "Private queue", "EventHub registered: touch", "window event",
                            "fake.org.lineageos.jelly", "com.example.other",
                            "secret configuration", "com.example.secret",
                            "bounds=[0,0][1000,1000]"):
             self.assertNotIn(irrelevant, result.stdout)
+
+    @unittest.skipIf(os.getuid() == 0, 'fixture needs a non-root host UID')
+    def test_fifo_can_remain_owned_by_non_system_host_uid(self):
+        other_uid = os.getuid() + 1
+        allowed = run_collector(ANDROID, system_uid=other_uid, host_uid=str(os.getuid()))
+        self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=observed", allowed.stdout)
+        mismatched = run_collector(ANDROID, system_uid=other_uid, host_uid=str(other_uid))
+        self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed", mismatched.stdout)
+
+    def test_rejects_real_non_fifo_and_overpermissive_fifo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            directory.chmod(0o2770)
+            pointer = directory / "wl_pointer_events"
+            pointer.write_text("do not read or modify this")
+            keyboard = directory / "wl_keyboard_events"
+            create_fifo(keyboard, mode=0o666)
+            result = run_collector(ANDROID, directory)
+            self.assertIn("wl_pointer_events [wrong type, expected FIFO]", result.stdout)
+            self.assertIn("wl_keyboard_events [FIFO; unexpected mode:uid:gid=666:", result.stdout)
+            self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed", result.stdout)
+            self.assertEqual(pointer.read_text(), "do not read or modify this")
+            self.assertTrue(keyboard.is_fifo())
+
+    def test_symlink_parent_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "real"
+            real.mkdir()
+            real.chmod(0o2770)
+            create_fifo(real / "wl_pointer_events")
+            link = root / "input"
+            link.symlink_to(real, target_is_directory=True)
+            result = run_collector(ANDROID, link)
+            self.assertIn(f"{link} [unexpected symlink]", result.stdout)
+            self.assertNotIn(f"{link}/wl_pointer_events", result.stdout)
+            self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed", result.stdout)
+
+    def test_missing_parent_distinct_from_stat_access_denial(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "input"
+            result = run_collector(ANDROID, directory)
+            self.assertIn(f"{directory} [missing]", result.stdout)
+            self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed", result.stdout)
+            denied = run_collector(ANDROID + r'''
+stat() { echo "stat: Permission denied" >&2; return 1; }
+''', directory)
+            self.assertIn(f"{directory} [inaccessible]", denied.stdout)
+            self.assertNotIn(f"{directory} [missing]", denied.stdout)
+
+    def test_partial_eventhub_read_does_not_mark_prerequisites(self):
+        result = run_collector(ANDROID + r'''
+dumpsys() {
+    [ "$*" = '-t 5 input' ] || return 0
+    printf '%s\n' 'Event Hub State:' '  Path: /dev/input/wl_pointer_events'
+}
+''')
+        self.assertIn("EventHub registered: pointer", result.stdout)
+        self.assertNotIn("EventHub registered: keyboard", result.stdout)
+        self.assertIn("DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed", result.stdout)
 
     def test_partial_failure_is_not_absence(self):
         result = run_collector(

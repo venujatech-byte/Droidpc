@@ -27,7 +27,8 @@ show_matching() {
 
 printf '\n--- Guest properties ---\n'
 for property in sys.boot_completed persist.waydroid.multi_windows \
-    waydroid.active_apps ro.hardware.gralloc init.svc.vendor.hwcomposer-2-1
+    waydroid.active_apps waydroid.open_windows persist.waydroid.suspend \
+    ro.hardware.gralloc init.svc.vendor.hwcomposer-2-1
 do
     if value=$(getprop "$property"); then
         printf '%s=%s\n' "$property" "${value:-[unset]}"
@@ -45,13 +46,108 @@ show_matching '[[:space:]](activity_task|waydroidplatform):' service list
 show_matching 'vendor\.waydroid\.(task|window)@|graphics\.composer@' \
     lshal list --types=binderized -i -S
 
-printf '\n--- Wayland input endpoints (paths and modes) ---\n'
-for type in pointer keyboard touch tablet; do
-    endpoint=/dev/input/wl_${type}_events
-    if ! ls -ld "$endpoint" 2>/dev/null; then
-        printf '%s [missing or inaccessible]\n' "$endpoint"
+printf '\n--- Wayland input endpoints (guest only) ---\n'
+# Inspect metadata only: never open a FIFO or consume another app's events.
+native_input_path() (
+    path=$1
+    kind=$2
+    expected=$3
+    alternate=${4:-$expected}
+    if [ -L "$path" ]; then
+        printf '%s [unexpected symlink]\n' "$path"
+        exit 1
     fi
-done
+    if ! info=$(LC_ALL=C stat -c '%a:%u:%g' "$path" 2>&1); then
+        case "$info" in
+            *'No such file or directory'*) reason=missing ;;
+            *'Permission denied'*|*'Operation not permitted'*) reason=inaccessible ;;
+            *) reason='metadata unavailable' ;;
+        esac
+        printf '%s [%s]\n' "$path" "$reason"
+        exit 1
+    fi
+    case "$kind" in
+        directory) [ -d "$path" ] ;;
+        FIFO) [ -p "$path" ] ;;
+    esac || {
+        printf '%s [wrong type, expected %s]\n' "$path" "$kind"
+        exit 1
+    }
+    if [ "$info" != "$expected" ] && [ "$info" != "$alternate" ]; then
+        if [ "$expected" != "$alternate" ]; then
+            expected="$expected or $alternate"
+        fi
+        printf '%s [%s; unexpected mode:uid:gid=%s, expected %s]\n' \
+            "$path" "$kind" "$info" "$expected"
+        exit 1
+    fi
+    printf '%s [%s; mode:uid:gid=%s]\n' "$path" "$kind" "$info"
+)
+
+native_input_dir=/dev/input
+# HWC attempts to chown each FIFO to system:system. An unprivileged
+# non-system host UID cannot change the owner, but inherits group system.
+native_input_uid=$(getprop waydroid.host.uid 2>/dev/null) || native_input_uid=
+case "$native_input_uid" in
+    ''|0|*[!0-9]*) native_input_uid=1000 ;;
+esac
+desktop_input_fifos=0
+if native_input_path "$native_input_dir" directory 2770:0:1000; then
+    for type in pointer keyboard touch tablet; do
+        if native_input_path "$native_input_dir/wl_${type}_events" FIFO \
+            660:1000:1000 "660:$native_input_uid:1000"; then
+            case "$type" in
+                pointer|keyboard) desktop_input_fifos=$((desktop_input_fifos + 1)) ;;
+            esac
+        fi
+    done
+else
+    echo 'Wayland FIFO checks skipped: guest input directory is not as expected.'
+fi
+echo 'Touch and tablet FIFOs depend on compositor/device support.'
+
+printf '\n--- Android EventHub Wayland registrations ---\n'
+input_dump_status=0
+input_dump=$(dumpsys -t 5 input 2>&1) || input_dump_status=$?
+registered=
+if [ "$input_dump_status" -ne 0 ] || printf '%s\n' "$input_dump" |
+    grep -Eq "^[[:space:]]*(Permission Denial|Can't find service|DUMP TIMEOUT)"
+then
+    printf 'EventHub registration unavailable (dumpsys exit %s).\n' "$input_dump_status"
+else
+    # Exact EventHub endpoint rows only: never print InputDispatcher queues.
+    registered=$(printf '%s\n' "$input_dump" | awk '
+        /^[[:space:]]*Event Hub State:[[:space:]]*$/ { hub = 1; next }
+        /^[^[:space:]]/ { hub = 0 }
+        hub && $1 == "Path:" && NF == 2 &&
+            $2 ~ /^\/dev\/input\/wl_(pointer|keyboard|touch|tablet)_events$/ {
+            type = $2
+            sub(/^\/dev\/input\/wl_/, "", type)
+            sub(/_events$/, "", type)
+            if (!seen[type]++) print type
+        }
+    ')
+    if [ -n "$registered" ]; then
+        printf '%s\n' "$registered" | while IFS= read -r type; do
+            printf 'EventHub registered: %s\n' "$type"
+        done
+    else
+        echo 'No matching Wayland EventHub registrations observed.'
+    fi
+fi
+if [ "$desktop_input_fifos" -eq 2 ] &&
+    printf '%s\n' "$registered" | grep -qx pointer &&
+    printf '%s\n' "$registered" | grep -qx keyboard
+then
+    echo 'DROIDPC_NATIVE_INPUT_PREREQUISITES=observed'
+else
+    echo 'DROIDPC_NATIVE_INPUT_PREREQUISITES=not-observed'
+fi
+echo 'These are transport clues; focus and event delivery are not verified.'
+
+printf '\n--- Recent Wayland input transport errors ---\n'
+show_matching 'Failed to (open pipe to|write event for) InputFlinger:|could not open /dev/input/wl_(pointer|keyboard|touch|tablet)_events' \
+    logcat -d -t 200 -v brief -s hwcomposer EventHub '*:S'
 
 printf '\n--- Capture observations (guest only) ---\n'
 for name in droidpc-screen droidpc-input; do
