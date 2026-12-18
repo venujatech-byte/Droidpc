@@ -154,6 +154,8 @@ against the following raw pin; no image was mounted or booted.
 | --- | ---: | --- |
 | April vendor ZIP | 189192029 | `cba35433ffca73ed349e096b1daec495b3204e01c0e541c4203671e6d648e874` |
 | April raw vendor.img | 561504256 | `5edafb92678c5abec7c8403c6873ce1de583009a57a6cb6de44d99f9b3f5c070` |
+| October vendor ZIP | 189818691 | `91663c337013145208b6c533d7e1fa2a915a9864ddc8fc56966f40cd759648ac` |
+| October raw vendor.img | 562388992 | `c49c75c0e703bac7f1495e6db0e9232390a6539b3d732999dd601c63cb01bdd3` |
 | September raw system.img (unchanged) | 1827717120 | `30c87ee44412fee4f50173716a6bb7c6941d3021853f0adab4a249da8a9455ab` |
 
 Without sudo, prepare a **new** directory containing a regular copy of the
@@ -166,6 +168,21 @@ profile. It snapshots and verifies both raw files before any filesystem
 parser may use the copies. The profile never searches for alternatives,
 selects by filename alone, downloads, or silently falls back. Start with
 the existing pinned pair to isolate the input and lifecycle fixes first.
+
+The second explicit profile `waydroid-20261022` keeps that same September
+system and uses the [official October vendor archive](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_x86_64/lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip/download),
+whose ZIP and one raw image entry were verified the same way. Static checks
+of its x86-64 composer show the lock released before task focus, no duplicate
+Binder threadpool configuration, and no hotplug for unchanged dimensions.
+These match Waydroid's
+[focus](https://github.com/waydroid/android_hardware_waydroid/pull/87),
+[threadpool](https://github.com/waydroid/android_hardware_waydroid/pull/88), and
+[configure](https://github.com/waydroid/android_hardware_waydroid/pull/89)
+fixes, respectively. The October profile is a better match for testing the
+window-stability fix, not a verified DroidPC boot. Check the actual compositor
+and allocator on the test host. A different October setup reported a
+[GBM/minigbm allocator mismatch](https://github.com/waydroid/waydroid/issues/2457);
+this profile does not override the launcher allocator.
 
 
 ## Tests

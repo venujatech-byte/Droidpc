@@ -28,11 +28,15 @@ BASELINE = {
     },
 }
 # Explicit experimental combinations, never selected by image presence.
-# The vendor pin was derived from the April ZIP checked against the official OTA digest.
+# Vendor pins were derived from ZIPs checked against the official OTA digests.
 NATIVE_VENDOR_PROFILES = {
     "waydroid-20260428": {
         "size": 561_504_256,
         "sha256": "5edafb92678c5abec7c8403c6873ce1de583009a57a6cb6de44d99f9b3f5c070",
+    },
+    "waydroid-20261022": {
+        "size": 562_388_992,
+        "sha256": "c49c75c0e703bac7f1495e6db0e9232390a6539b3d732999dd601c63cb01bdd3",
     },
 }
 NAMES = ("system", "vendor")

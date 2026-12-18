@@ -53,10 +53,15 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((self.destination / "system.img").read_bytes(), self.bytes["system"])
 
     def test_native_vendor_profile_keeps_baseline_system_and_explicit_vendor(self):
-        pins = snapshot.select_pins(None, None, "waydroid-20260428")
-        self.assertEqual(pins["system"], snapshot.BASELINE["system"])
-        self.assertEqual(pins["vendor"], snapshot.NATIVE_VENDOR_PROFILES["waydroid-20260428"])
-        self.assertNotEqual(pins["vendor"], snapshot.BASELINE["vendor"])
+        profiles = snapshot.NATIVE_VENDOR_PROFILES
+        self.assertEqual(set(profiles), {"waydroid-20260428", "waydroid-20261022"})
+        for profile, vendor in profiles.items():
+            with self.subTest(profile=profile):
+                pins = snapshot.select_pins(None, None, profile)
+                self.assertEqual(pins["system"], snapshot.BASELINE["system"])
+                self.assertEqual(pins["vendor"], vendor)
+                self.assertNotEqual(pins["vendor"], snapshot.BASELINE["vendor"])
+        self.assertNotEqual(profiles["waydroid-20260428"], profiles["waydroid-20261022"])
         self.assertEqual(snapshot.select_pins(None, None), snapshot.BASELINE)
 
     def test_native_vendor_profile_is_exclusive_and_unknown_names_refused(self):
