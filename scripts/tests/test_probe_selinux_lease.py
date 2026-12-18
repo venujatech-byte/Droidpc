@@ -60,8 +60,13 @@ class ProbeLeaseTests(unittest.TestCase):
         )
 
         self.script(bins / "id", """
-            printf '%s\\n' "${CASE_UID:-0}"
+            if [ "$1" = "-Z" ]; then
+                printf '%s\\n' "${CASE_CONTEXT:-unconfined_u:unconfined_r:unconfined_t:s0}"
+            else
+                printf '%s\\n' "${CASE_UID:-0}"
+            fi
         """)
+        self.script(bins / "selinuxenabled", '[ "${CASE_SELINUX:-0}" = 1 ]')
         self.script(bins / "stat", """
             result=$("$REAL_STAT" "$@")
             printf '%s:%s\\n' "${CASE_OWNER:-0}" "${result#*:}"
@@ -92,6 +97,10 @@ class ProbeLeaseTests(unittest.TestCase):
                     [ "${CASE_INSTALL_FAIL:-0}" = 0 ] || exit 24
                     cp "$4" "$CASE_DIR/policy.pp"
                     echo "400 droidpc_probe pp" > "$CASE_DIR/inventory"
+                    if [ -f "$CASE_DIR/wait-install-result" ]; then
+                        event install-result-pending
+                        pause install-result
+                    fi
                     ;;
                 --hll)
                     [ "$4" = -E ] && [ "$5" = droidpc_probe ] || exit 98
@@ -143,8 +152,8 @@ class ProbeLeaseTests(unittest.TestCase):
         block.touch()
         return block
 
-    def start(self, *, stdin=subprocess.DEVNULL, **env):
-        command = [self.wrapper]
+    def start(self, *, stdin=subprocess.DEVNULL, command=None, **env):
+        command = command or [self.wrapper]
         if isinstance(stdin, int) and stdin >= 0:
             # setsid in Popen detaches the bootstrap; TIOCSCTTY attaches only
             # the test slave, before exec replaces the bootstrap with wrapper.
@@ -153,7 +162,7 @@ class ProbeLeaseTests(unittest.TestCase):
                 "import fcntl, os, sys, termios;"
                 "fcntl.ioctl(0, termios.TIOCSCTTY, 0);"
                 "os.execv(sys.argv[1], sys.argv[1:])",
-                self.wrapper,
+                *command,
             ]
         proc = subprocess.Popen(
             command,
@@ -267,21 +276,25 @@ class ProbeLeaseTests(unittest.TestCase):
         self.assertNotIn("probe", self.read_events())
         self.assertEqual(self.read_events()[-2:], ["extract", "remove"])
 
-    @unittest.skipUnless(sys.platform == "linux", "requires a Linux PTY")
-    def test_terminal_resize_keeps_probe_but_hangup_cleans_up(self):
-        # There is no compositor here. Working with the open PTY models
-        # a still-open terminal, and closing the master causes a real HUP.
+    def start_on_pty(self, **options):
         try:
             master_fd, slave_fd = pty.openpty()
         except OSError as error:
             self.skipTest(f"No PTY available: {error}")
         master = os.fdopen(master_fd, "rb", buffering=0)
         self.addCleanup(master.close)
-        gate = self.blocker("probe")
         try:
-            first = self.start(stdin=slave_fd)
+            proc = self.start(stdin=slave_fd, **options)
         finally:
             os.close(slave_fd)
+        return proc, master
+
+    @unittest.skipUnless(sys.platform == "linux", "requires a Linux PTY")
+    def test_terminal_resize_keeps_probe_but_hangup_cleans_up(self):
+        # There is no compositor here. Working with the open PTY models
+        # a still-open terminal, and closing the master causes a real HUP.
+        gate = self.blocker("probe")
+        first, master = self.start_on_pty()
         self.wait_for_event("probe")
 
         size = struct.pack("HHHH", 37, 121, 0, 0)
@@ -301,6 +314,95 @@ class ProbeLeaseTests(unittest.TestCase):
         self.assertEqual(list(self.lease.iterdir()), [])
         gate.unlink()
         self.finish(self.start(), 0)
+
+    def test_group_term_after_policy_visible_during_install_cleans_up(self):
+        gate = self.blocker("install-result")
+        first = self.start()
+        self.wait_for_event("install-result-pending")
+        self.assertTrue(self.policy.exists())
+        # Model a scope stop: the wrapper and the installer both get TERM.
+        os.killpg(first.pid, signal.SIGTERM)
+        gate.unlink()
+        self.finish(first, 143)
+        self.assertNotIn("probe", self.read_events())
+        self.assertEqual(self.read_events()[-2:], ["extract", "remove"])
+        self.assertFalse(self.policy.exists())
+        self.finish(self.start(), 0)
+
+    def finish_detached_probe(self, gate):
+        # Release the fake probe normally if an assertion fails.
+        gate.unlink(missing_ok=True)
+        deadline = time.monotonic() + 5
+        while self.lease.is_dir() and time.monotonic() < deadline:
+            fd = os.open(self.lease, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                time.sleep(0.02)
+            else:
+                return
+            finally:
+                os.close(fd)
+        if self.lease.is_dir():
+            self.fail("Detached fixture did not release its lease")
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and shutil.which("setsid"),
+        "requires Linux PTYs and util-linux setsid",
+    )
+    def test_detached_session_and_probe_survive_terminal_hangup(self):
+        gate = self.blocker("probe")
+        journal = self.fixture / "bin" / "systemd-cat"
+        self.script(journal, """
+            [ "$1" = "--identifier=droidpc-native-probe" ] && [ "$2" = "--" ]
+            shift 2
+            exec "$CASE_PYTHON" -B -c '
+import os, pathlib, sys
+assert os.getpid() == os.getsid(0)
+assert all(os.path.samefile("/proc/self/fd/" + str(fd), "/dev/null")
+           for fd in range(3))
+pid_file = pathlib.Path(os.environ["CASE_DIR"]) / "detached-pid"
+pid_file.write_text(str(os.getpid()))
+os.execv(sys.argv[1], sys.argv[1:])
+' "$@"
+        """)
+        launcher = self.fixture / "mock-scope-launcher"
+        helper = self.fixture / "scripts" / "start-native-probe-detached.sh"
+        helper.write_text((ROOT / "scripts/start-native-probe-detached.sh").read_text())
+        helper.chmod(0o700)
+        self.script(launcher, """
+            trap 'exit 129' HUP
+            "$CASE_DIR/scripts/start-native-probe-detached.sh"
+            while :; do sleep 0.02; done
+        """)
+        parent, master = self.start_on_pty(
+            command=[launcher], CASE_PYTHON=sys.executable,
+            DROIDPC_NATIVE_PROBE="1", CASE_SELINUX="1",
+        )
+        self.addCleanup(self.finish_detached_probe, gate)
+        self.wait_for_event("probe")
+        pid = int((self.fixture / "detached-pid").read_text())
+        self.assertNotEqual(os.getsid(pid), os.getsid(parent.pid))
+        master.close()
+        self.finish(parent, 129)
+        self.assertTrue(self.policy.exists())
+        self.assertNotIn("remove", self.read_events())
+        self.finish(self.start(), 75)
+
+        os.kill(pid, signal.SIGTERM)
+        self.wait_for_event("remove")
+        self.finish_detached_probe(gate)
+        self.assertFalse(self.policy.exists())
+        self.finish(self.start(), 0)
+
+    def test_detached_probe_rejects_wrong_selinux_domain_before_policy(self):
+        stderr = self.finish(self.start(
+            DROIDPC_NATIVE_DETACHED="1", CASE_SELINUX="1",
+            CASE_CONTEXT="system_u:system_r:unconfined_service_t:s0"
+        ), 1)
+        self.assertIn("cannot use this SELinux context", stderr)
+        self.assertEqual(self.read_events(), [])
+        self.assertFalse(self.lease.exists())
 
     def test_signals_stop_probe_before_cleanup(self):
         gate = self.blocker("probe")

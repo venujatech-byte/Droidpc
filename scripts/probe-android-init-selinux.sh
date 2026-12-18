@@ -10,6 +10,15 @@ if [ "$(id -u)" != 0 ] || [ -z "${SUDO_USER:-}" ]; then
     fail "Run through sudo from the repository root"
 fi
 
+if [ "${DROIDPC_NATIVE_DETACHED:-0}" = 1 ] &&
+    command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+    context=$(id -Z) || fail "Could not read the detached probe's SELinux context"
+    case "$context" in
+        *:unconfined_r:unconfined_t:*) ;;
+        *) fail "Detached probe cannot use this SELinux context ($context); try the supported foreground development shell." ;;
+    esac
+fi
+
 directory_owner_mode() {
     [ -d "$1" ] && [ ! -L "$1" ] && stat -c '%u:%a' -- "$1"
 }
@@ -123,7 +132,9 @@ checkmodule -M -m -o "$tmp/$module.mod" "$root/scripts/droidpc-probe.te"
 stop_if_requested
 semodule_package -o "$tmp/$module.pp" -m "$tmp/$module.mod"
 stop_if_requested
-semodule -X "$priority" -i "$tmp/$module.pp"
+# A scope stop signals the whole cgroup, including this policy transaction.
+# If it commits, let the wrapper record ownership before honoring the stop.
+(trap '' HUP INT TERM; semodule -X "$priority" -i "$tmp/$module.pp")
 installed=1
 stop_if_requested
 

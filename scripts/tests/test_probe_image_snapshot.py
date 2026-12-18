@@ -12,7 +12,8 @@ SOURCE = (ROOT / "scripts/probe-android-init.sh").read_text()
 
 
 class ProbeImageTests(unittest.TestCase):
-    def launch_fixture(self, *, snapshot_fails, custom=False):
+    def launch_fixture(self, *, snapshot_fails, custom=False, native=False,
+                       vendor_profile="", images_dir=True):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             (work / "android/verify").mkdir(parents=True)
@@ -21,9 +22,22 @@ class ProbeImageTests(unittest.TestCase):
             calls = work / "calls"
             script = work / "probe.sh"
             # Force a device-free fixture even if the machine has a GPU.
-            script.write_text(SOURCE.replace(
+            source = SOURCE.replace(
                 "if [ -c /dev/dri/renderD128 ]; then", "if false; then",
-            ))
+            )
+            if native:
+                # Bypass only prerequisite discovery in the fixture. Do not
+                # create a socket or let the script reach any real mount.
+                source = source.replace("render_node=\n", "render_node=/dev/null\n", 1).replace(
+                    'if [ -S "$wayland_display" ]; then',
+                    'if [ -n "$wayland_display" ]; then',
+                    1,
+                )
+                for lib in ("lib", "lib64"):
+                    fixtures = work / "target/gbm-compat" / lib
+                    fixtures.mkdir(parents=True)
+                    (fixtures / "libdroidpc_legacy_gralloc.so").touch()
+            script.write_text(source)
             (work / "android/verify/snapshot_image_pair.py").write_text(
                 "import json, os, sys\n"
                 "with open(os.environ['FIXTURE_LOG'], 'a') as log:\n"
@@ -32,6 +46,7 @@ class ProbeImageTests(unittest.TestCase):
             )
             for name, body in {
                 "id": "echo 0",
+                "runuser": "exit 98",
                 "debugfs": """printf 'debugfs|%s|%s|%s\\n' "$1" "$2" "$3" >> "$FIXTURE_LOG"
 exit 2""",
                 "mount": """echo unexpected-mount >> "$FIXTURE_LOG"; exit 33""",
@@ -52,11 +67,18 @@ exit 2""",
                     DROIDPC_IMAGE_MANIFEST="/fixture/independent manifest.json",
                     DROIDPC_IMAGE_MANIFEST_SHA256="b" * 64,
                 )
+            if vendor_profile:
+                env["DROIDPC_NATIVE_VENDOR_PROFILE"] = vendor_profile
+                if images_dir:
+                    env["DROIDPC_IMAGES_DIR"] = "/fixture/native comparison"
+            if native:
+                env.update(DROIDPC_PROBE_HOST_CAPS="1", DROIDPC_PROBE_WINDOW="1",
+                           DROIDPC_NATIVE_PROBE="1", WAYLAND_DISPLAY="/fixture/wayland-1")
             result = subprocess.run(
                 ["sh", str(script)], cwd=work, env=env,
                 capture_output=True, text=True, timeout=5,
             )
-            return result, calls.read_text().splitlines()
+            return result, calls.read_text().splitlines() if calls.exists() else []
 
     def test_refusal_stops_before_first_filesystem_parser_or_mount(self):
         result, calls = self.launch_fixture(snapshot_fails=True)
@@ -78,6 +100,31 @@ exit 2""",
             "--manifest-sha256", "b" * 64,
         ])
         self.assertTrue(calls[1].endswith(f"|{args[3]}/system.img"))
+
+
+    def test_native_vendor_requires_explicit_checked_source(self):
+        for profile in ("waydroid-20260428", "waydroid-20261022"):
+            with self.subTest(profile=profile):
+                result, calls = self.launch_fixture(
+                    native=True, snapshot_fails=True, vendor_profile=profile,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(calls), 1, result.stderr)
+                args = json.loads(calls[0])
+                self.assertEqual(args[:2], ["--source", "/fixture/native comparison"])
+                self.assertEqual(args[4:], ["--native-vendor-profile", profile])
+
+    def test_profile_wrong_mode_missing_source_or_custom_refuses_pre_parse(self):
+        for options in (
+            dict(native=False, vendor_profile="waydroid-20261022"),
+            dict(native=True, vendor_profile="waydroid-20261022", images_dir=False),
+            dict(native=True, vendor_profile="waydroid-20261022", custom=True),
+            dict(native=True, vendor_profile="../unknown"),
+        ):
+            with self.subTest(options=options):
+                result, calls = self.launch_fixture(snapshot_fails=False, **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [], result.stderr)
 
 
 if __name__ == "__main__":

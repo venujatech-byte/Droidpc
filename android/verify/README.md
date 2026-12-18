@@ -158,16 +158,32 @@ against the following raw pin; no image was mounted or booted.
 | October raw vendor.img | 562388992 | `c49c75c0e703bac7f1495e6db0e9232390a6539b3d732999dd601c63cb01bdd3` |
 | September raw system.img (unchanged) | 1827717120 | `30c87ee44412fee4f50173716a6bb7c6941d3021853f0adab4a249da8a9455ab` |
 
-Without sudo, prepare a **new** directory containing a regular copy of the
-September `system.img` and the extracted April `vendor.img`. Keep the
-baseline directory and its data intact. For this explicit disposable native
-comparison, the launch manager selects
-`snapshot_image_pair.py --native-vendor-profile waydroid-20260428` with that
-directory. The helper rejects a manifest or manifest digest alongside the
-profile. It snapshots and verifies both raw files before any filesystem
+After downloading the official ZIP, prepare a **new** pair directory from
+the repository root, **without sudo**. For the October comparison:
+
+```sh
+profile=waydroid-20261022
+parent="$HOME/droidpc-image-tests"
+mkdir -p -m 0700 "$parent"
+python3 android/verify/prepare_native_pair.py \
+  --profile "$profile" \
+  --system os_images/verified-20260927/system.img \
+  --vendor-zip "$HOME/Downloads/lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip" \
+  --destination "$parent/$profile"
+```
+
+For April, use `profile=waydroid-20260428` and its corresponding ZIP.
+The helper validates a private copy of the archive before opening it, verifies
+its single unpacked image and the baseline system, does not fetch anything,
+and refuses an existing destination. Keep the baseline directory and its
+data intact. For this explicit disposable native comparison, the launch
+manager passes `--native-vendor-profile` and the matching prepared directory
+to `snapshot_image_pair.py`. The helper rejects a manifest or manifest digest
+alongside the profile. It snapshots and verifies both raw files before any filesystem
 parser may use the copies. The profile never searches for alternatives,
-selects by filename alone, downloads, or silently falls back. Start with
-the existing pinned pair to isolate the input and lifecycle fixes first.
+selects by filename alone, downloads, or silently falls back. For the
+reported September instability, follow the [native test launch instructions](../desktop/README.md#retest-with-the-october-lineageos-vendor).
+The untouched September pair remains available to isolate host changes.
 
 The second explicit profile `waydroid-20261022` keeps that same September
 system and uses the [official October vendor archive](https://sourceforge.net/projects/waydroid/files/images/vendor/waydroid_x86_64/lineage-20.0-20261022-MAINLINE-waydroid_x86_64-vendor.zip/download),

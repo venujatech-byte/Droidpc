@@ -7,7 +7,7 @@ pub enum Mode {
     NativeDetached,
 }
 
-const NATIVE_SERVICE: &str = "droidpc-native-probe.service";
+const NATIVE_SCOPE: &str = "droidpc-native-probe.scope";
 
 pub fn run(mode: Mode) -> ExitCode {
     let native_probe = mode != Mode::Viewer;
@@ -20,7 +20,13 @@ pub fn run(mode: Mode) -> ExitCode {
         }
     };
     let script = root.join("scripts/probe-android-init-selinux.sh");
-    if native_probe && !script.is_file() {
+    if native_probe
+        && (!script.is_file()
+            || (detached
+                && !root
+                    .join("scripts/start-native-probe-detached.sh")
+                    .is_file()))
+    {
         eprintln!("Run the native probe from the Droidpc repository root.");
         return ExitCode::FAILURE;
     }
@@ -48,14 +54,35 @@ pub fn run(mode: Mode) -> ExitCode {
             "DROIDPC_IMAGES_DIR",
             "DROIDPC_IMAGE_MANIFEST",
             "DROIDPC_IMAGE_MANIFEST_SHA256",
+            "DROIDPC_NATIVE_VENDOR_PROFILE",
         ];
+        let vendor_profile =
+            env::var_os(image_env[3]).filter(|value| !value.is_empty());
+        if let Some(profile) = vendor_profile {
+            if !native_probe
+                || (profile != "waydroid-20260428"
+                    && profile != "waydroid-20261022")
+            {
+                eprintln!(
+                    "Unknown profile or profile used without --native-probe."
+                );
+                return ExitCode::FAILURE;
+            }
+            if !env::var_os(image_env[0]).is_some_and(|value| !value.is_empty())
+            {
+                eprintln!(
+                    "Set DROIDPC_IMAGES_DIR to the explicitly staged vendor comparison."
+                );
+                return ExitCode::FAILURE;
+            }
+        }
         if native_probe
-            && image_env[1..].iter().any(|key| {
+            && image_env[1..3].iter().any(|key| {
                 env::var_os(key).is_some_and(|value| !value.is_empty())
             })
         {
             eprintln!(
-                "Native probe requires the built-in verified image pair."
+                "Native probe requires a built-in verified image pair, not a custom manifest."
             );
             return ExitCode::FAILURE;
         }
@@ -106,24 +133,17 @@ pub fn run(mode: Mode) -> ExitCode {
             }
         }
         if detached {
-            // A transient *service*, unlike a scope, is spawned by systemd
-            // and has no terminal. Keep the wrapper as the main process so
-            // it can wait for guest cleanup before removing its host policy.
-            let mut working_directory =
-                std::ffi::OsString::from("--working-directory=");
-            working_directory.push(&root);
+            // Unlike a service spawned by systemd, a scope starts in
+            // the caller's SELinux context. The fixed in-scope helper
+            // detaches the worker from the terminal and sends logs to journald.
             command.args([
                 "systemd-run",
+                "--scope",
                 "--unit",
-                NATIVE_SERVICE,
+                NATIVE_SCOPE,
                 "--collect",
-                "--service-type=exec",
-                "--property=KillMode=mixed",
+                "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=120s",
-                "--property=SuccessExitStatus=143",
-                "--property=StandardInput=null",
-                "--property=StandardOutput=journal",
-                "--property=StandardError=journal",
                 "--setenv=SUDO_USER",
                 "--setenv=DROIDPC_PROBE_HOST_CAPS",
                 "--setenv=DROIDPC_PROBE_WINDOW",
@@ -132,10 +152,16 @@ pub fn run(mode: Mode) -> ExitCode {
                 "--setenv=DROIDPC_GRALLOC",
                 "--setenv=WAYLAND_DISPLAY",
             ]);
-            if env::var_os("DROIDPC_IMAGES_DIR").is_some() {
-                command.arg("--setenv=DROIDPC_IMAGES_DIR");
+            for key in [image_env[0], image_env[3]] {
+                if env::var_os(key).is_some() {
+                    command.arg(format!("--setenv={key}"));
+                }
             }
-            command.arg(working_directory).arg("--").arg(&script);
+            command.args([
+                "--",
+                "/bin/sh",
+                "./scripts/start-native-probe-detached.sh",
+            ]);
         } else if cgroup_v2 {
             command.args([
                 "DROIDPC_PROBE_CGROUP_V2=1",
@@ -186,7 +212,7 @@ pub fn session(action: &OsStr) -> ExitCode {
     use std::process::Command;
     let status = match action.to_str() {
         Some("status") => Command::new("systemctl")
-            .args(["--no-pager", "status", NATIVE_SERVICE])
+            .args(["--no-pager", "status", NATIVE_SCOPE])
             .status(),
         Some("logs") => Command::new("sudo")
             .args([
@@ -195,11 +221,11 @@ pub fn session(action: &OsStr) -> ExitCode {
                 "--no-pager",
                 "--lines=80",
                 "--unit",
-                NATIVE_SERVICE,
+                NATIVE_SCOPE,
             ])
             .status(),
         Some("stop") => Command::new("sudo")
-            .args(["systemctl", "stop", NATIVE_SERVICE])
+            .args(["systemctl", "stop", NATIVE_SCOPE])
             .status(),
         _ => {
             eprintln!("Usage: droidpc-cli native-session status|logs|stop");
@@ -214,7 +240,7 @@ pub fn session(action: &OsStr) -> ExitCode {
             }
         }
         Err(error) => {
-            eprintln!("Could not manage the native probe service: {error}");
+            eprintln!("Could not manage the native probe scope: {error}");
             ExitCode::FAILURE
         }
     }

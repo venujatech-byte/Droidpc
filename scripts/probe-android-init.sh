@@ -85,8 +85,19 @@ root=$(pwd -P)
 image_source=${DROIDPC_IMAGES_DIR:-$root/os_images/verified-20260927}
 image_manifest=${DROIDPC_IMAGE_MANIFEST:-}
 manifest_sha=${DROIDPC_IMAGE_MANIFEST_SHA256:-}
+native_vendor_profile=${DROIDPC_NATIVE_VENDOR_PROFILE:-}
+if [ -n "$native_vendor_profile" ]; then
+    case "$native_probe:$native_vendor_profile" in
+        1:waydroid-20260428|1:waydroid-20261022) ;;
+        *) echo "Unknown profile or profile used outside the native probe" >&2; exit 1 ;;
+    esac
+    if [ -z "${DROIDPC_IMAGES_DIR:-}" ]; then
+        echo "Set DROIDPC_IMAGES_DIR to the explicitly staged vendor comparison" >&2
+        exit 1
+    fi
+fi
 if [ "$native_probe" = 1 ] && [ -n "$image_manifest$manifest_sha" ]; then
-    echo "Native probe requires the built-in verified image pair" >&2
+    echo "Native probe requires a built-in verified image pair, not a custom manifest" >&2
     exit 1
 fi
 if [ -n "$image_manifest" ] || [ -n "$manifest_sha" ]; then
@@ -225,6 +236,9 @@ elif [ -z "$data_dir" ]; then
 fi
 
 cleanup() {
+    # A scope stop can signal both this probe and its wrapper, whose TERM
+    # handler forwards a second request. Complete teardown once started.
+    trap '' HUP INT TERM
     if [ -n "$network_pid" ]; then
         kill -TERM "$network_pid" 2>/dev/null || true
         wait "$network_pid" 2>/dev/null || true
@@ -289,10 +303,15 @@ trap 'exit 143' TERM
 # Parse or mount only a verified snapshot in this private launch directory.
 set -- /usr/bin/python3 -E -s -B "$root/android/verify/snapshot_image_pair.py" \
     --source "$image_source" --destination "$tmp/image-pair"
-if [ -n "$image_manifest" ]; then
+if [ -n "$native_vendor_profile" ]; then
+    set -- "$@" --native-vendor-profile "$native_vendor_profile"
+elif [ -n "$image_manifest" ]; then
     set -- "$@" --manifest "$image_manifest" --manifest-sha256 "$manifest_sha"
 fi
 "$@"
+if [ "$native_probe" = 1 ]; then
+    printf 'NATIVE_VENDOR_PROFILE=%s\n' "${native_vendor_profile:-waydroid-20260927}"
+fi
 system=$tmp/image-pair/system.img
 vendor=$tmp/image-pair/vendor.img
 echo "Verified the launch image pair before filesystem inspection."
@@ -1065,7 +1084,11 @@ elif [ "$native_probe" = 1 ]; then
     echo "Starting with fresh disposable data; capture and viewer disabled."
 fi
 if [ "${DROIDPC_PROBE_WINDOW:-0}" = 1 ]; then
-    echo "Press Ctrl-C here to stop the guest."
+    if [ "${DROIDPC_NATIVE_DETACHED:-0}" = 1 ]; then
+        echo "Run droidpc-cli native-session stop to stop the guest."
+    else
+        echo "Press Ctrl-C here to stop the guest."
+    fi
     if [ -n "$cgroup_manager" ]; then
         set -- /bin/sh "$tmp/enter-cgroup.sh" "$@"
     fi

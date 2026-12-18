@@ -67,6 +67,7 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
     let _cleanup = RemoveDir(temp.clone());
     fs::create_dir(temp.join("scripts")).unwrap();
     fs::write(temp.join("scripts/probe-android-init-selinux.sh"), "").unwrap();
+    fs::write(temp.join("scripts/start-native-probe-detached.sh"), "").unwrap();
     let sudo = temp.join("sudo");
     fs::write(&sudo, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
     fs::set_permissions(&sudo, fs::Permissions::from_mode(0o700)).unwrap();
@@ -76,9 +77,11 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         command
             .current_dir(&temp)
             .env("PATH", &temp)
+            .env_remove("DROIDPC_CGROUP_V2")
             .env_remove("DROIDPC_IMAGES_DIR")
             .env_remove("DROIDPC_IMAGE_MANIFEST")
             .env_remove("DROIDPC_IMAGE_MANIFEST_SHA256")
+            .env_remove("DROIDPC_NATIVE_VENDOR_PROFILE")
             .env_remove("DROIDPC_PROBE_NETWORK")
             .env_remove("WAYLAND_DISPLAY");
         command
@@ -127,13 +130,10 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         "WAYLAND_DISPLAY=wayland-7",
         "DROIDPC_IMAGES_DIR=/home/fixture/pair with spaces",
         "systemd-run",
-        "droidpc-native-probe.service",
-        "--service-type=exec",
-        "--property=KillMode=mixed",
-        "--property=SuccessExitStatus=143",
-        "--property=StandardInput=null",
-        "--property=StandardOutput=journal",
-        "--property=StandardError=journal",
+        "droidpc-native-probe.scope",
+        "--scope",
+        "--property=KillMode=control-group",
+        "--property=TimeoutStopSec=120s",
         "--setenv=SUDO_USER",
         "--setenv=DROIDPC_NATIVE_PROBE",
         "--setenv=DROIDPC_IMAGES_DIR",
@@ -141,16 +141,14 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
     ] {
         assert!(args.contains(&expected), "missing {expected}");
     }
-    assert!(
-        args.contains(
-            &format!("--working-directory={}", temp.display()).as_str()
-        )
-    );
-    for unwanted in ["--scope", "--wait", "--pipe", "--pty"] {
+    for unwanted in ["--wait", "--pipe", "--pty", "--service-type=exec"] {
         assert!(!args.contains(&unwanted), "unexpected {unwanted}");
     }
-    let script = temp.join("scripts/probe-android-init-selinux.sh");
-    assert_eq!(args.last().copied(), script.to_str());
+    assert!(args.ends_with(&[
+        "--",
+        "/bin/sh",
+        "./scripts/start-native-probe-detached.sh"
+    ]));
     let delegated_detach = command()
         .args(["launch", "--native-probe", "--detach"])
         .env("WAYLAND_DISPLAY", "wayland-7")
@@ -184,6 +182,51 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
         String::from_utf8_lossy(&with_manifest.stderr).contains("verified")
     );
 
+    for (profile, accepted) in [
+        ("waydroid-20260428", true),
+        ("waydroid-20261022", true),
+        ("../unverified-pair", false),
+    ] {
+        let selected = command()
+            .args(["launch", "--native-probe", "--detach"])
+            .env("WAYLAND_DISPLAY", "wayland-7")
+            .env("DROIDPC_CGROUP_V2", "0")
+            .env("DROIDPC_NATIVE_VENDOR_PROFILE", profile)
+            .env("DROIDPC_IMAGES_DIR", "/fixture/comparison pair")
+            .output()
+            .unwrap();
+        assert_eq!(
+            selected.status.success(),
+            accepted,
+            "{:?}",
+            selected.stderr
+        );
+        if accepted {
+            let output = String::from_utf8(selected.stdout).unwrap();
+            assert!(output.lines().any(|line| line
+                == format!("DROIDPC_NATIVE_VENDOR_PROFILE={profile}")));
+            assert!(
+                output.lines().any(
+                    |line| line == "--setenv=DROIDPC_NATIVE_VENDOR_PROFILE"
+                )
+            );
+        } else {
+            assert!(selected.stdout.is_empty(), "sudo must not start");
+        }
+    }
+    let no_images = command()
+        .args(["launch", "--native-probe"])
+        .env("WAYLAND_DISPLAY", "wayland-7")
+        .env("DROIDPC_NATIVE_VENDOR_PROFILE", "waydroid-20261022")
+        .output()
+        .unwrap();
+    assert!(!no_images.status.success());
+    assert!(no_images.stdout.is_empty(), "sudo must not start");
+    assert!(
+        String::from_utf8_lossy(&no_images.stderr)
+            .contains("DROIDPC_IMAGES_DIR")
+    );
+
     let viewer = command().arg("launch").output().unwrap();
     assert!(!viewer.status.success());
     assert!(viewer.stdout.is_empty(), "sudo must not start");
@@ -191,7 +234,7 @@ fn native_probe_starts_without_viewer_and_preserves_selected_socket() {
 }
 
 #[test]
-fn native_session_controls_only_the_fixed_transient_service() {
+fn native_session_controls_only_the_fixed_scope() {
     let temp = std::env::temp_dir()
         .join(format!("droidpc-service-fixture-{}", std::process::id()));
     fs::create_dir(&temp).unwrap();
@@ -232,7 +275,7 @@ fn native_session_controls_only_the_fixed_transient_service() {
         assert_eq!(output.status.code(), Some(code));
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            format!("{expected}\ndroidpc-native-probe.service\n")
+            format!("{expected}\ndroidpc-native-probe.scope\n")
         );
     }
     for invalid in [
